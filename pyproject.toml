@@ -76,4 +76,9 @@ addopts = "-ra --strict-markers -m 'not live'"
 markers = [
     "live: tests that connect to real exchanges over the network (run with `make test-live`)",
 ]
-filterwarnings = ["error"]
+filterwarnings = [
+    "error",
+    # aiohttp (via ccxt's TCPConnector) warns on Python >= 3.12.7 that the option is no longer
+    # needed; harmless, and outside our code.
+    "ignore:enable_cleanup_closed ignored because:DeprecationWarning",
+]

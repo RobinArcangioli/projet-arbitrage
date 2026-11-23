@@ -21,6 +21,7 @@ async def test_factory_builds_public_only_spot_instances() -> None:
         assert not exchange.secret
         assert exchange.enableRateLimit is True
         assert exchange.timeout == 7000
+        assert exchange.timeout_on_exit == 1000
         assert exchange.options["defaultType"] == "spot"
         assert exchange.options["watchOrderBookRate"] == "100"
         # Options are deep-copied: ccxt mutates them at runtime.

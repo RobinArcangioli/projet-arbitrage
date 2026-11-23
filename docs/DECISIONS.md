@@ -57,12 +57,40 @@ done in `Decimal`; floats are never used in financial calculations. A native con
 - The first book after a (re)synchronisation may come from the REST snapshot and then
   carries no exchange timestamp.
 
-## D5 — Local ports
+## D5 — Ports
 
-The engine serves `/health` and `/metrics` on port **8100** (host port 8000 is already used
-on the development machine). All published ports are bound to `127.0.0.1`.
+The engine serves `/health` and `/metrics` on port **8100** (port 8000 is already used on
+both the development machine and the test server). All published ports are bound to
+`127.0.0.1`.
 
 ## D6 — HTTP server
 
 `/health` and `/metrics` are served by `aiohttp`, already a dependency of ccxt, rather
 than `prometheus_client.start_http_server` (separate thread, no custom routes).
+
+## D7 — Tests and runs happen on a remote VPS
+
+Decided by the project owner (2026-11-23), overriding the "no remote deployment" exclusion
+of the specification (section 2): the stack is deployed and tested on an OVH VPS
+(`ubuntu@vps-ovh`, Ubuntu, Docker with Compose v2). The development machine only edits
+code and drives the server over SSH; it runs no container and occupies no port.
+
+- `scripts/remote.sh` (wrapped by the `make vps-*` targets) copies the working tree with
+  `rsync` (same exclusions as `.gitignore`; the server `.env` is created once with mode
+  600 and never overwritten), then runs `docker compose` on the server. The engine port
+  stays bound to `127.0.0.1` on the server; `/health` and `/metrics` are read through SSH.
+  No firewall rule or group membership was changed on the server: Docker is used through
+  `sudo`.
+- Offline tests run in the `test` stage of the Dockerfile (`make vps-test`), so the server
+  needs nothing but Docker; live tests use the same image (`make vps-test-live`).
+- Network-outage tests (`make vps-netcut`) disconnect the engine container from its
+  Docker network. The published port is unreachable while the container is disconnected,
+  so the status during the outage is read inside the container
+  (`python -m arbitrage.healthcheck --print`).
+- Consequences found on the server: the image runs Python 3.12.16, on which aiohttp warns
+  that `enable_cleanup_closed` is no longer needed (filtered in the pytest configuration);
+  and ccxt's 250 ms pause at the end of `close()` is too short for the ~230 ms round trip
+  to Binance, leaving TLS sockets open (raised to 1 s, `_CCXT_CLOSE_PAUSE_MS`).
+- Latency from the server to Binance (exchange event time to local receipt), measured on
+  2026-11-23: p50 ≈ 115 ms, p95 ≈ 240 ms, against p50 ≈ 490 ms from the development
+  machine. The server is the reference for latency figures.

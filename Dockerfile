@@ -19,7 +19,15 @@ COPY README.md ./
 COPY src ./src
 RUN uv sync --frozen --no-dev --no-editable
 
-# ---- runtime stage: slim image, non-root user ----------------------------------------
+# ---- test stage: dev dependencies + test suite (make vps-test) ----------------------
+FROM builder AS test
+RUN uv sync --frozen
+COPY config ./config
+COPY tests ./tests
+COPY scripts ./scripts
+CMD ["scripts/ci.sh"]
+
+# ---- runtime stage (default target): slim image, non-root user -----------------------
 FROM python:3.12-slim-trixie AS runtime
 
 ENV PATH="/app/.venv/bin:$PATH" \
@@ -41,6 +49,11 @@ EXPOSE 8100
 
 HEALTHCHECK --interval=15s --timeout=5s --start-period=60s --retries=3 \
     CMD ["python", "-m", "arbitrage.healthcheck"]
+
+# Git revision of the deployed code (set by scripts/remote.sh), shown in logs and metrics.
+ARG GIT_REVISION=unknown
+ENV ARB_REVISION=${GIT_REVISION}
+LABEL org.opencontainers.image.revision=${GIT_REVISION}
 
 # SIGTERM triggers a clean shutdown (connections closed, books invalidated).
 STOPSIGNAL SIGTERM

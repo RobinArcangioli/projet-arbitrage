@@ -106,5 +106,5 @@ def test_raw_messages_are_counted() -> None:
 def test_render_exposes_prometheus_text() -> None:
     _, _, metrics, _ = _setup()
     text = metrics.render().decode()
-    assert 'arb_build_info{mode="alert_only",version="0.1.0"} 1.0' in text
+    assert 'arb_build_info{mode="alert_only",revision="unknown",version="0.1.0"} 1.0' in text
     assert "# TYPE arb_exchange_latency_seconds histogram" in text

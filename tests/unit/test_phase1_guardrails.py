@@ -9,9 +9,13 @@ import pytest
 
 from tests.helpers import REPO_ROOT
 
-SCANNED = [
-    p for d in ("src", "scripts", "config") for p in (REPO_ROOT / d).rglob("*") if p.is_file()
-]
+SCANNED_SUFFIXES = {".py", ".yaml", ".yml", ".toml", ".json", ".sh"}
+SCANNED = sorted(
+    p
+    for d in ("src", "scripts", "config")
+    for p in (REPO_ROOT / d).rglob("*")
+    if p.is_file() and p.suffix in SCANNED_SUFFIXES and "__pycache__" not in p.parts
+)
 
 # ccxt methods that place, modify or cancel orders or move funds (private endpoints).
 FORBIDDEN_CALLS = re.compile(
@@ -24,8 +28,6 @@ FORBIDDEN_CREDENTIALS = re.compile(r"""["'](apiKey|secret|password|uid|privateKe
 
 @pytest.mark.parametrize("path", SCANNED, ids=lambda p: str(p.relative_to(REPO_ROOT)))
 def test_no_order_or_credential_code(path: Path) -> None:
-    if path.suffix not in {".py", ".yaml", ".yml", ".toml", ".json"}:
-        return
     text = path.read_text(encoding="utf-8")
     assert not FORBIDDEN_CALLS.search(text), f"order/fund-moving call in {path}"
     assert not FORBIDDEN_CREDENTIALS.search(text), f"exchange credential setting in {path}"

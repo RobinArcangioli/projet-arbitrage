@@ -38,7 +38,8 @@ test-live: ## Tests against real exchanges (network required)
 	uv run pytest -m live
 
 .PHONY: ci
-ci: lint typecheck test ## Local CI: lint, type check, tests
+ci: ## Local CI: lint, format check, type check, offline tests
+	scripts/ci.sh
 
 .PHONY: run
 run: .env ## Run the engine on the host (without Docker)
@@ -77,3 +78,41 @@ health: ## Query the engine /health endpoint
 .PHONY: metrics
 metrics: ## Show the engine arb_* metrics
 	@curl -fsS http://127.0.0.1:$(ENGINE_HTTP_PORT)/metrics | grep -E '^arb_' | grep -v '_created'
+
+# ---- test server (OVH VPS, over SSH; nothing listens locally) -------------------------
+# Override the target with REMOTE_HOST=user@host (see scripts/remote.sh).
+
+REMOTE := scripts/remote.sh
+
+.PHONY: vps-check vps-env-init vps-env-edit vps-sync vps-deploy vps-test vps-test-live \
+	vps-health vps-metrics vps-netcut vps-ps vps-logs vps-restart vps-down vps-ssh
+vps-check: ## VPS: check prerequisites (docker, NTP, disk, port, exchanges)
+	@$(REMOTE) check
+vps-env-init: ## VPS: create the server .env from .env.example (once)
+	@$(REMOTE) env-init
+vps-env-edit: ## VPS: edit the server .env (secrets)
+	@$(REMOTE) env-edit
+vps-sync: ## VPS: copy the working tree to the server
+	@$(REMOTE) sync
+vps-deploy: ## VPS: sync, build and (re)start the stack
+	@$(REMOTE) deploy
+vps-test: ## VPS: lint, type check and offline tests in a container on the server
+	@$(REMOTE) test
+vps-test-live: ## VPS: live exchange tests from the server
+	@$(REMOTE) test-live
+vps-health: ## VPS: engine /health
+	@$(REMOTE) health
+vps-metrics: ## VPS: engine arb_* metrics
+	@$(REMOTE) metrics
+vps-netcut: ## VPS: simulate a network outage of the engine (OUTAGE_S=30)
+	@$(REMOTE) netcut $(or $(OUTAGE_S),30)
+vps-ps: ## VPS: service status
+	@$(REMOTE) status
+vps-logs: ## VPS: follow the logs (Ctrl-C to quit)
+	@$(REMOTE) logs
+vps-restart: ## VPS: restart the engine (reloads config/)
+	@$(REMOTE) restart
+vps-down: ## VPS: stop and remove the stack
+	@$(REMOTE) down
+vps-ssh: ## VPS: shell in the project directory
+	@$(REMOTE) ssh

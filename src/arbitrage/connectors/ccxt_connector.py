@@ -45,6 +45,10 @@ from arbitrage.models import (
 )
 
 _CLOSE_TIMEOUT_S = 5.0
+# Pause at the end of ccxt's ``close()`` (``Exchange.timeout_on_exit``, 250 ms by default) so
+# that TLS connections finish closing before the event loop moves on; 250 ms is too short
+# for distant servers (about 230 ms round trip from the VPS to Binance in Tokyo).
+_CCXT_CLOSE_PAUSE_MS = 1000
 _RESYNC_WINDOW_NS = 60 * NS_PER_S
 
 
@@ -106,6 +110,7 @@ def make_ccxt_factory(
             }
         )
         exchange._arb_on_raw_message = on_raw_message
+        exchange.timeout_on_exit = _CCXT_CLOSE_PAUSE_MS
         result: CcxtExchange = exchange
         return result
 

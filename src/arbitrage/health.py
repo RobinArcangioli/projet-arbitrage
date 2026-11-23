@@ -2,7 +2,8 @@
 
 ``/health`` answers HTTP 200 while the service runs, with ``status``:
 
-* ``starting`` — within the startup grace period and not every book is valid yet;
+* ``starting`` — within the startup grace period, until every book has been reported
+  valid once (an outage after that is reported as ``degraded`` or ``down`` at once);
 * ``ok`` — every monitored book is valid;
 * ``degraded`` — some books are valid, others are not;
 * ``down`` — no valid book at all after the grace period (HTTP 503).
@@ -17,6 +18,7 @@ import orjson
 from aiohttp import web
 from prometheus_client import CONTENT_TYPE_LATEST
 
+from arbitrage import revision
 from arbitrage.clock import NS_PER_MS, NS_PER_S, Clock
 from arbitrage.connectors.base import MarketDataConnector
 from arbitrage.logs import get_logger
@@ -44,6 +46,7 @@ class HealthReporter:
         self._grace_s = startup_grace_s
         self._mode = mode
         self._started_mono_ns = clock.monotonic_ns()
+        self._all_valid_seen = False
 
     def report(self) -> dict[str, Any]:
         now = self._clock.monotonic_ns()
@@ -83,7 +86,8 @@ class HealthReporter:
             }
         if total and valid_count == total:
             status = "ok"
-        elif uptime_s < self._grace_s:
+            self._all_valid_seen = True
+        elif uptime_s < self._grace_s and not self._all_valid_seen:
             status = "starting"
         elif valid_count:
             status = "degraded"
@@ -92,6 +96,7 @@ class HealthReporter:
         return {
             "status": status,
             "mode": self._mode,
+            "revision": revision(),
             "uptime_s": round(uptime_s, 1),
             "books_valid": valid_count,
             "books_total": total,

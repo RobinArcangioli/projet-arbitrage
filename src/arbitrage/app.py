@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Callable
 
-from arbitrage import __version__
+from arbitrage import __version__, revision
 from arbitrage.clock import Clock, SystemClock
 from arbitrage.config import AppConfig, Settings
 from arbitrage.connectors.base import MarketDataConnector, MarketDataSink
@@ -59,6 +59,7 @@ class Application:
         _log.info(
             "service_starting",
             version=__version__,
+            revision=revision(),
             mode=config.app.mode.value,
             config_path=str(self.settings.config_path),
             exchanges=[c.exchange for c in self.connectors],

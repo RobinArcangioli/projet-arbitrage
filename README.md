@@ -18,7 +18,43 @@ USDT is the single reference currency: every amount is expressed in USDT
   exchange timestamps with the local clock. On Linux: `timedatectl status` should show
   `System clock synchronized: yes`.
 
-## Quick start (Docker)
+## Test server (OVH VPS)
+
+The engine is deployed and tested on a remote VPS, driven over SSH from the development
+machine: **nothing runs or listens locally**. The endpoints stay bound to `127.0.0.1` on
+the server and are queried through SSH. Requirements on the development machine: `ssh`
+access to the server (key-based, non-interactive), `rsync`, `make`, `python3`.
+
+```bash
+make vps-check       # prerequisites: docker, compose, NTP, disk, port, exchange reachability
+make vps-env-init    # once: create the server .env (mode 600) from .env.example
+make vps-env-edit    # edit the server .env (real Telegram values needed from milestone 4)
+make vps-test        # ruff + mypy --strict + offline tests, in a container on the server
+make vps-test-live   # live tests against the real exchanges, from the server
+make vps-deploy      # copy the working tree, build the image, (re)start the stack
+make vps-ps          # STATUS shows "(healthy)" while /health answers HTTP 200
+make vps-health      # JSON status of every exchange and book
+make vps-metrics     # Prometheus metrics (arb_*)
+make vps-logs        # follow the JSON logs (Ctrl-C to quit)
+make vps-netcut      # cut the engine network for OUTAGE_S seconds (default 30), then check recovery
+make vps-restart     # restart the engine (reloads config/)
+make vps-down        # stop and remove the stack
+make vps-ssh         # shell in the project directory on the server
+```
+
+- Default target: `ubuntu@vps-ovh`, project in `~/arbitrage`. Override with
+  `REMOTE_HOST=user@host` and `REMOTE_DIR=dir`.
+- Docker commands run through `sudo` (set `REMOTE_SUDO=` if the remote user is in the
+  `docker` group).
+- `vps-sync` (used by `vps-deploy`, `vps-test`, `vps-test-live`) mirrors the working tree
+  with `rsync --delete`, excluding what `.gitignore` excludes. The server `.env` and
+  `data/` are never overwritten nor deleted.
+- The deployed revision (`git describe --always --dirty`) appears in the logs, in
+  `/health` and in the `arb_build_info` metric.
+
+## Quick start (local Docker)
+
+The same stack can run on any Docker host (it publishes `127.0.0.1:8100`):
 
 ```bash
 cp .env.example .env      # then fill in TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID
@@ -55,7 +91,7 @@ The host port can be changed with `ENGINE_HTTP_PORT` in `.env`.
 make install     # uv sync
 make ci          # ruff + mypy --strict + pytest (offline)
 make test-live   # tests against the real exchanges (network)
-make run         # run the engine on the host, reads .env
+make run         # run the engine on the host, reads .env (listens on 8100)
 ```
 
 ## Project layout
@@ -71,6 +107,8 @@ src/arbitrage/
   dispatcher.py    fan-out of connector events
   metrics.py       Prometheus metrics
   health.py        /health and /metrics HTTP server
+  healthcheck.py   container health probe
+scripts/           ci.sh (lint, types, tests), remote.sh (VPS deployment and tests)
 tests/unit/        offline tests
 tests/integration/ live tests (marked `live`)
 ```

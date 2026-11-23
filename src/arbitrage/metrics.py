@@ -12,7 +12,7 @@ from prometheus_client import CollectorRegistry, Counter, Gauge, Histogram, gene
 from prometheus_client.core import GaugeMetricFamily, Metric
 from prometheus_client.registry import Collector
 
-from arbitrage import __version__
+from arbitrage import __version__, revision
 from arbitrage.clock import NS_PER_MS, Clock
 from arbitrage.models import InvalidationReason, OrderBook
 from arbitrage.orderbook.store import BookStore
@@ -60,8 +60,10 @@ class Metrics:
             ["exchange"],
             registry=r,
         )
-        build_info = Gauge("arb_build_info", "Build information.", ["version", "mode"], registry=r)
-        build_info.labels(version=__version__, mode="alert_only").set(1)
+        build_info = Gauge(
+            "arb_build_info", "Build information.", ["version", "revision", "mode"], registry=r
+        )
+        build_info.labels(version=__version__, revision=revision(), mode="alert_only").set(1)
         self._ws_children: dict[str, Counter] = {}
 
     def observe_raw_message(self, exchange: str) -> None:

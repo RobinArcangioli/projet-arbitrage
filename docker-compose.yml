@@ -1,4 +1,5 @@
-# Local stack. Every published port is bound to 127.0.0.1 only.
+# Stack run on the test server (OVH VPS, see scripts/remote.sh) or locally.
+# Every published port is bound to 127.0.0.1 only.
 # Milestone 4 adds `postgres`; milestone 5 adds `prometheus` and `grafana` (profile `monitoring`).
 name: arbitrage
 
@@ -12,6 +13,8 @@ services:
   engine:
     build:
       context: .
+      args:
+        GIT_REVISION: ${GIT_REVISION:-unknown}
     image: arbitrage-engine:local
     restart: unless-stopped
     env_file:

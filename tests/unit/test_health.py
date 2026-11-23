@@ -83,6 +83,18 @@ def test_status_progression() -> None:
     assert reporter.report()["status"] == "degraded"
 
 
+def test_outage_within_grace_is_not_masked() -> None:
+    clock, store, reporter = _setup()
+    _feed(clock, store, "BTC/USDT")
+    _feed(clock, store, "ETH/USDT")
+    assert reporter.report()["status"] == "ok"
+    store.invalidate("binance", "ETH/USDT", InvalidationReason.DISCONNECTED)
+    assert reporter.report()["status"] == "degraded"
+    store.invalidate("binance", "BTC/USDT", InvalidationReason.DISCONNECTED)
+    clock.advance_ms(1_000)  # still within the startup grace period
+    assert reporter.report()["status"] == "down"
+
+
 def test_report_details() -> None:
     clock, store, reporter = _setup()
     _feed(clock, store, "BTC/USDT")
