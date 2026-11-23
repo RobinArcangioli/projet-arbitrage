@@ -1,4 +1,9 @@
-"""Application wiring and lifecycle."""
+"""Application wiring and lifecycle.
+
+Data flow (specification section 5.3): connectors -> dispatcher -> book store -> detection
+engine -> sinks (logs, Telegram alerts, PostgreSQL). Telegram and PostgreSQL sit behind
+their own queues: neither can slow down the reception of market data.
+"""
 
 from __future__ import annotations
 
@@ -6,22 +11,33 @@ import asyncio
 from collections.abc import Callable
 
 from arbitrage import __version__, revision
-from arbitrage.clock import Clock, SystemClock
+from arbitrage.alerts import messages
+from arbitrage.alerts.opportunities import OpportunityAlerts
+from arbitrage.alerts.sender import TelegramSender
+from arbitrage.alerts.system import SystemAlerts
+from arbitrage.alerts.telegram import TelegramApi, TelegramClient
+from arbitrage.clock import NS_PER_S, Clock, SystemClock
 from arbitrage.config import AppConfig, Settings
 from arbitrage.connectors.base import MarketDataConnector, MarketDataSink
 from arbitrage.connectors.factory import build_connectors
 from arbitrage.dispatcher import MarketDataDispatcher
 from arbitrage.engine.detector import DetectionEngine
-from arbitrage.engine.sink import LoggingSink, OpportunitySink
+from arbitrage.engine.sink import FanOutSink, LoggingSink, OpportunitySink
 from arbitrage.health import HealthReporter, HttpServer
 from arbitrage.logs import get_logger
 from arbitrage.market_registry import MarketRegistry
 from arbitrage.metrics import Metrics
 from arbitrage.orderbook.store import BookStore, FreshnessPolicy
+from arbitrage.storage.sampler import SpreadSampler
+from arbitrage.storage.writer import ConnectFn, StorageWriter, postgres_connector
 
 _log = get_logger(__name__)
 
 ConnectorBuilder = Callable[[AppConfig, MarketDataSink, Clock], list[MarketDataConnector]]
+
+# Time allowed at shutdown to send the queued alerts and write the buffered rows (the
+# container's stop grace period is 30 s, see docker-compose.yml).
+FLUSH_TIMEOUT_S = 10.0
 
 
 class Application:
@@ -32,8 +48,10 @@ class Application:
         clock: Clock | None = None,
         connector_builder: ConnectorBuilder = build_connectors,
         opportunity_sink: OpportunitySink | None = None,
+        telegram_api: TelegramApi | None = None,
+        database: ConnectFn | None = None,
     ) -> None:
-        config = settings.config
+        config, secrets = settings.config, settings.secrets
         self.settings = settings
         self.clock = clock or SystemClock()
         self.store = BookStore(
@@ -46,6 +64,36 @@ class Application:
         self.metrics = Metrics()
         self.metrics.register_book_state(self.store, self.clock)
         self.markets = MarketRegistry()
+
+        telegram = config.alerts.telegram
+        self.telegram_api = telegram_api or TelegramClient(
+            secrets.telegram_bot_token.get_secret_value(),
+            secrets.telegram_chat_id.get_secret_value(),
+        )
+        self.sender = TelegramSender(
+            self.telegram_api,
+            clock=self.clock,
+            max_per_minute=telegram.max_messages_per_minute,
+            queue_max_size=telegram.queue_max_size,
+            max_message_age_s=telegram.max_message_age_s,
+            metrics=self.metrics,
+        )
+        self.alerts = OpportunityAlerts(self.sender, telegram, self.clock, self.metrics)
+
+        storage = config.storage
+        self.storage = StorageWriter(
+            database
+            or postgres_connector(storage.postgres, secrets.postgres_password.get_secret_value()),
+            clock=self.clock,
+            retention_days=storage.spread_samples_retention_days,
+            max_buffered_samples=storage.max_buffered_spread_samples,
+            max_buffered_records=storage.max_buffered_records,
+            metrics=self.metrics,
+        )
+
+        sinks: list[OpportunitySink] = [LoggingSink(), self.alerts, self.storage]
+        if opportunity_sink is not None:
+            sinks.append(opportunity_sink)
         self.engine = DetectionEngine(
             store=self.store,
             markets=self.markets,
@@ -54,22 +102,35 @@ class Application:
             exchanges=[exchange.value for exchange in config.enabled_exchanges],
             symbols=config.symbols,
             clock=self.clock,
-            sink=opportunity_sink or LoggingSink(),
+            sink=FanOutSink(sinks),
             metrics=self.metrics,
         )
         self.dispatcher = MarketDataDispatcher(
-            self.store, self.metrics, self.markets, listener=self.engine
+            self.store, self.metrics, self.markets, listener=self.engine, events=self.storage
         )
         self.connectors = connector_builder(config, self.dispatcher, self.clock)
         for connector in self.connectors:
             for symbol in connector.symbols:
                 self.store.register(connector.exchange, symbol)
+        self.system_alerts = SystemAlerts(
+            self.sender,
+            connectors=self.connectors,
+            store=self.store,
+            clock=self.clock,
+            disconnect_after_s=telegram.disconnect_alert_after_s,
+            book_invalid_after_s=telegram.book_invalid_alert_after_s,
+            group_s=telegram.system_alert_group_s,
+        )
+        self.sampler = SpreadSampler(
+            self.engine, self.storage, self.clock, storage.spread_sample_hz
+        )
         self.reporter = HealthReporter(
             connectors=self.connectors,
             store=self.store,
             clock=self.clock,
             markets=self.markets,
             mode=config.app.mode.value,
+            extras={"telegram": self.sender.state, "storage": self.storage.state},
         )
         self.http = HttpServer(
             host=config.http.host,
@@ -92,19 +153,66 @@ class Application:
         unverified_fees = self.settings.fees.to_verify()
         if unverified_fees:
             _log.warning("fees_to_verify", entries=unverified_fees, file=config.fees_file)
+        started_mono_ns = self.clock.monotonic_ns()
         await self.http.start()
-        ticks = asyncio.create_task(self.engine.run(), name="engine-ticks")
+        queues = [
+            asyncio.create_task(self.sender.run(), name="telegram-sender"),
+            asyncio.create_task(self.storage.run(), name="storage-writer"),
+        ]
+        timers = [
+            asyncio.create_task(self.engine.run(), name="engine-ticks"),
+            asyncio.create_task(self.sampler.run(), name="spread-sampler"),
+            asyncio.create_task(self.system_alerts.run(), name="system-alerts"),
+        ]
         try:
+            # Queued first, so that it precedes any opportunity alert.
+            self.sender.submit(self._started_message(unverified_fees), "system")
             for connector in self.connectors:
                 await connector.start()
             _log.info("service_started")
             await stop.wait()
         finally:
             _log.info("service_stopping")
-            # Close the opportunities in progress first, while the books are still valid.
-            ticks.cancel()
-            await asyncio.gather(ticks, return_exceptions=True)
+            # 1. Close the opportunities in progress first, while the books are still
+            #    valid: their closing alerts and rows are queued.
+            for task in timers:
+                task.cancel()
+            await asyncio.gather(*timers, return_exceptions=True)
             self.engine.shutdown()
+            self.system_alerts.flush()
+            self.sender.submit(
+                messages.service_stopping(
+                    uptime_s=(self.clock.monotonic_ns() - started_mono_ns) / NS_PER_S,
+                    closed_at_shutdown=self.alerts.closed_at_shutdown,
+                ),
+                "system",
+            )
+            # 2. Close the exchange connections.
             await asyncio.gather(*(c.stop() for c in self.connectors), return_exceptions=True)
+            # 3. Send the queued alerts and write the buffered rows, within a bounded time.
+            await asyncio.gather(
+                self.sender.flush(FLUSH_TIMEOUT_S), self.storage.flush(FLUSH_TIMEOUT_S)
+            )
+            self.sender.abandon()
+            for task in queues:
+                task.cancel()
+            await asyncio.gather(*queues, return_exceptions=True)
+            await self.storage.close()
+            await self.telegram_api.aclose()
             await self.http.stop()
             _log.info("service_stopped")
+
+    def _started_message(self, fees_to_verify: list[str]) -> str:
+        config = self.settings.config
+        detection = config.detection
+        return messages.service_started(
+            revision=revision(),
+            exchanges=[c.exchange for c in self.connectors],
+            assets=config.assets,
+            threshold_bps=detection.min_net_profit_bps,
+            min_net_profit_usdt=detection.min_net_profit_usdt,
+            reference_size_usdt=detection.reference_trade_size_usdt,
+            min_persistence_ms=detection.min_persistence_ms,
+            cooldown_s=config.alerts.telegram.cooldown_s,
+            fees_to_verify=fees_to_verify,
+        )

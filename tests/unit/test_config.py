@@ -22,6 +22,7 @@ from tests.helpers import SHIPPED_CONFIG, SHIPPED_FEES, config_dict, write_yaml
 def secrets_env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "123:test-token")
     monkeypatch.setenv("TELEGRAM_CHAT_ID", "42")
+    monkeypatch.setenv("POSTGRES_PASSWORD", "test-db-password")
 
 
 def _load(tmp_path: Path, data: Any) -> Any:
@@ -159,15 +160,18 @@ def test_non_mapping_yaml_is_reported(tmp_path: Path) -> None:
 def test_missing_secrets_are_reported_with_env_names(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("TELEGRAM_BOT_TOKEN", raising=False)
     monkeypatch.delenv("TELEGRAM_CHAT_ID", raising=False)
+    monkeypatch.delenv("POSTGRES_PASSWORD", raising=False)
     with pytest.raises(ConfigError) as info:
         load_secrets(env_file=None)
     assert "TELEGRAM_BOT_TOKEN (environment variable)" in str(info.value)
     assert "TELEGRAM_CHAT_ID (environment variable)" in str(info.value)
+    assert "POSTGRES_PASSWORD (environment variable)" in str(info.value)
 
 
 def test_blank_secret_is_rejected(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "  ")
     monkeypatch.setenv("TELEGRAM_CHAT_ID", "42")
+    monkeypatch.setenv("POSTGRES_PASSWORD", "test-db-password")
     with pytest.raises(ConfigError, match=r"TELEGRAM_BOT_TOKEN .*must not be empty"):
         load_secrets(env_file=None)
 
@@ -175,10 +179,15 @@ def test_blank_secret_is_rejected(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_secrets_can_come_from_env_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("TELEGRAM_BOT_TOKEN", raising=False)
     monkeypatch.delenv("TELEGRAM_CHAT_ID", raising=False)
+    monkeypatch.delenv("POSTGRES_PASSWORD", raising=False)
     env_file = tmp_path / ".env"
-    env_file.write_text("TELEGRAM_BOT_TOKEN=abc:def\nTELEGRAM_CHAT_ID=-100123\n", encoding="utf-8")
+    env_file.write_text(
+        "TELEGRAM_BOT_TOKEN=abc:def\nTELEGRAM_CHAT_ID=-100123\nPOSTGRES_PASSWORD=pw-from-file\n",
+        encoding="utf-8",
+    )
     secrets = load_secrets(env_file=env_file)
     assert secrets.telegram_chat_id.get_secret_value() == "-100123"
+    assert secrets.postgres_password.get_secret_value() == "pw-from-file"
 
 
 @pytest.mark.usefixtures("secrets_env")
@@ -186,6 +195,7 @@ def test_secrets_are_masked_in_repr() -> None:
     secrets = load_secrets(env_file=None)
     assert "test-token" not in repr(secrets)
     assert "test-token" not in str(secrets)
+    assert "test-db-password" not in repr(secrets)
 
 
 @pytest.mark.usefixtures("secrets_env")

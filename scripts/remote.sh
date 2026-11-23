@@ -18,6 +18,8 @@ REMOTE_DIR="${REMOTE_DIR:-arbitrage}"
 REMOTE_SUDO="${REMOTE_SUDO-sudo}"
 ENGINE_PORT="${ENGINE_PORT:-8100}"
 TEST_IMAGE="arbitrage-engine:test"
+TEST_DB="arbitrage-test-db"          # throwaway PostgreSQL for the database tests
+TEST_NETWORK="arbitrage-test"
 NETWORK="arbitrage-backend"
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -91,13 +93,20 @@ cmd_sync() {
 }
 
 cmd_env_init() {
-    # Creates the remote .env (mode 600) from .env.example if it does not exist yet.
-    # Telegram placeholders let milestones 1-3 run; set real values before milestone 4.
-    remote "if [ -f .env ]; then echo '.env already exists on the server (unchanged)'; else
-        install -m 600 .env.example .env &&
-        sed -i 's/^TELEGRAM_BOT_TOKEN=\$/TELEGRAM_BOT_TOKEN=placeholder-until-milestone-4/;
-                s/^TELEGRAM_CHAT_ID=\$/TELEGRAM_CHAT_ID=0/' .env &&
-        echo 'created .env with Telegram placeholders (edit it with: make vps-env-edit)'; fi"
+    # Creates the remote .env (mode 600) from .env.example if it does not exist yet, with a
+    # random PostgreSQL password generated on the server. Then add a POSTGRES_PASSWORD to an
+    # existing .env that lacks one. Telegram values are filled in with `make vps-env-edit`.
+    remote "if [ -f .env ]; then echo '.env already exists on the server'; else
+        install -m 600 .env.example .env && echo 'created .env (edit it with: make vps-env-edit)'; fi
+        if ! grep -qE '^POSTGRES_PASSWORD=.+' .env; then
+            password=\$(python3 -c 'import secrets; print(secrets.token_urlsafe(24))')
+            if grep -q '^POSTGRES_PASSWORD=' .env; then
+                sed -i \"s/^POSTGRES_PASSWORD=.*/POSTGRES_PASSWORD=\$password/\" .env
+            else
+                printf '\\nPOSTGRES_PASSWORD=%s\\n' \"\$password\" >> .env
+            fi
+            echo 'generated a random POSTGRES_PASSWORD in .env'
+        fi"
 }
 
 cmd_env_edit() { remote_tty "\${EDITOR:-nano} .env"; }
@@ -121,8 +130,22 @@ cmd_test() {
     cmd_sync
     info "Building the test image on the server"
     remote "$REMOTE_SUDO docker build --quiet --target test -t $TEST_IMAGE . >/dev/null"
-    info "Running lint, type check and offline tests on the server"
-    remote "$REMOTE_SUDO docker run --rm $TEST_IMAGE scripts/ci.sh $*"
+    info "Starting a throwaway PostgreSQL (in memory) for the database tests"
+    remote "$REMOTE_SUDO docker network create $TEST_NETWORK >/dev/null 2>&1 || true
+        $REMOTE_SUDO docker rm -f $TEST_DB >/dev/null 2>&1 || true
+        $REMOTE_SUDO docker run -d --rm --name $TEST_DB --network $TEST_NETWORK \
+            --tmpfs /var/lib/postgresql/data -e POSTGRES_PASSWORD=test postgres:16-alpine >/dev/null
+        for i in \$(seq 1 60); do
+            $REMOTE_SUDO docker exec $TEST_DB pg_isready -q -h 127.0.0.1 -U postgres && break
+            sleep 1
+        done"
+    info "Running lint, type check and tests (database tests included) on the server"
+    local status=0
+    remote "$REMOTE_SUDO docker run --rm --network $TEST_NETWORK \
+        -e ARB_TEST_DATABASE_URL=postgresql://postgres:test@$TEST_DB:5432/postgres \
+        $TEST_IMAGE scripts/ci.sh $*" || status=$?
+    remote "$REMOTE_SUDO docker rm -f $TEST_DB >/dev/null 2>&1 || true"
+    return "$status"
 }
 
 cmd_test_live() {
@@ -137,6 +160,23 @@ cmd_bench() {
     remote "$REMOTE_SUDO docker build --quiet --target test -t $TEST_IMAGE . >/dev/null"
     info "Measuring the detection engine time per book update on the server"
     remote "$REMOTE_SUDO docker run --rm $TEST_IMAGE uv run --frozen python scripts/engine_benchmark.py $*"
+}
+
+cmd_telegram_test() {
+    require_env
+    compose "run --rm --no-deps engine python -m arbitrage.alerts.cli test"
+}
+
+cmd_telegram_chat_id() {
+    require_env
+    compose "run --rm --no-deps engine python -m arbitrage.alerts.cli chat-id"
+}
+
+cmd_db_shell() { remote_tty "$REMOTE_SUDO docker compose exec postgres psql -U arbitrage -d arbitrage"; }
+
+cmd_db_summary() {
+    compose "exec -T postgres psql -U arbitrage -d arbitrage -P pager=off -q -f -" \
+        < "$ROOT/scripts/db_summary.sql"
 }
 
 cmd_health() {
@@ -191,7 +231,8 @@ cmd_ssh() { remote_tty "exec bash -l"; }
 
 usage() {
     sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'
-    echo "Commands: check sync env-init env-edit deploy test test-live bench health metrics report"
+    echo "Commands: check sync env-init env-edit deploy test test-live bench telegram-test"
+    echo "          telegram-chat-id db-shell db-summary health metrics report"
     echo "          netcut [seconds] status logs down restart ssh"
 }
 
@@ -206,6 +247,10 @@ case "$command" in
     test) cmd_test "$@" ;;
     test-live) cmd_test_live "$@" ;;
     bench) cmd_bench "$@" ;;
+    telegram-test) cmd_telegram_test ;;
+    telegram-chat-id) cmd_telegram_chat_id ;;
+    db-shell) cmd_db_shell ;;
+    db-summary) cmd_db_summary ;;
     health) cmd_health ;;
     metrics) cmd_metrics ;;
     report) cmd_report ;;

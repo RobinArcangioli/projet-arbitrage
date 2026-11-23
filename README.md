@@ -6,12 +6,13 @@ real depth of the books. **It never places orders and uses no private API key.**
 USDT is the single reference currency: every amount is expressed in USDT
 (see [docs/DECISIONS.md](docs/DECISIONS.md)).
 
-> Status: **milestone 3 (detection engine)**: live `BTC/ETH/SOL-USDT` books on Binance,
-> OKX, Bybit, Phemex, MEXC and Bitfinex, market discovery with trading constraints, and
-> detection of opportunities net of fees (VWAP over the real depth, maximum profitable
-> size, reliability filters, lifecycle `[threshold : max]` + duration). Opportunities are
-> logged (`opportunity_opened` / `opportunity_closed`); Telegram alerts and storage arrive
-> in milestone 4.
+> Status: **milestone 4 (Telegram and history)**: live `BTC/ETH/SOL-USDT` books on
+> Binance, OKX, Bybit, Phemex, MEXC and Bitfinex, detection of opportunities net of fees
+> (VWAP over the real depth, maximum profitable size, lifecycle `[threshold : max]` +
+> duration). Each opportunity sends a Telegram alert when it opens and when it closes
+> (anti-spam, Telegram rate limits), along with system alerts. Opportunities, net spread
+> samples (1 Hz) and connector events are recorded in PostgreSQL, with summary views.
+> Grafana arrives in milestone 5.
 
 ## Requirements
 
@@ -31,7 +32,7 @@ access to the server (key-based, non-interactive), `rsync`, `make`, `python3`.
 ```bash
 make vps-check       # prerequisites: docker, compose, NTP, disk, port, exchange reachability
 make vps-env-init    # once: create the server .env (mode 600) from .env.example
-make vps-env-edit    # edit the server .env (real Telegram values needed from milestone 4)
+make vps-env-edit    # edit the server .env (Telegram token and chat id)
 make vps-test        # ruff + mypy --strict + offline tests, in a container on the server
 make vps-test-live   # live tests against the real exchanges, from the server
 make vps-bench       # detection engine time per book update, on the server
@@ -42,6 +43,10 @@ make vps-metrics     # Prometheus metrics (arb_*)
 make vps-report      # latency, book update intervals, engine time, best net spreads
 make vps-logs        # follow the JSON logs (Ctrl-C to quit)
 make vps-netcut      # cut the engine network for OUTAGE_S seconds (default 30), then check recovery
+make vps-telegram-chat-id  # list the chats that wrote to the bot, with their id
+make vps-telegram-test     # send a Telegram test message with the server .env
+make vps-db-summary  # opportunities, samples, connector events and disk usage in the database
+make vps-db-shell    # psql on the history database
 make vps-restart     # restart the engine (reloads config/)
 make vps-down        # stop and remove the stack
 make vps-ssh         # shell in the project directory on the server
@@ -56,13 +61,15 @@ make vps-ssh         # shell in the project directory on the server
   `data/` are never overwritten nor deleted.
 - The deployed revision (`git describe --always --dirty`) appears in the logs, in
   `/health` and in the `arb_build_info` metric.
+- `vps-test` also starts a throwaway PostgreSQL (in memory) for the database tests, and
+  removes it afterwards.
 
 ## Quick start (local Docker)
 
 The same stack can run on any Docker host (it publishes `127.0.0.1:8100`):
 
 ```bash
-cp .env.example .env      # then fill in TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID
+cp .env.example .env      # then fill in TELEGRAM_*, and POSTGRES_PASSWORD
 make up                   # build and start in the background
 make ps                   # STATUS shows "(healthy)" while /health answers HTTP 200
 make health               # JSON status of every exchange and book
@@ -71,8 +78,9 @@ make logs                 # JSON logs
 make down
 ```
 
-The service refuses to start if `TELEGRAM_BOT_TOKEN` or `TELEGRAM_CHAT_ID` is missing.
-Until Telegram alerts exist (milestone 4) any non-empty value works.
+The stack has two services: `engine` and `postgres` (PostgreSQL 16, data in the
+`arbitrage-postgres-data` volume). The engine refuses to start if `TELEGRAM_BOT_TOKEN`,
+`TELEGRAM_CHAT_ID` or `POSTGRES_PASSWORD` is missing.
 
 Endpoints (bound to `127.0.0.1` only):
 
@@ -80,8 +88,11 @@ Endpoints (bound to `127.0.0.1` only):
 |---|---|
 | `http://127.0.0.1:8100/health` | `ok` / `starting` / `degraded` / `down` (HTTP 503), per-book state |
 | `http://127.0.0.1:8100/metrics` | Prometheus metrics |
+| `127.0.0.1:5432` | PostgreSQL (`arbitrage` database and user) |
 
-The host port can be changed with `ENGINE_HTTP_PORT` in `.env`.
+The host ports can be changed with `ENGINE_HTTP_PORT` and `POSTGRES_HOST_PORT` in `.env`.
+`/health` also reports the Telegram queue (`telegram`) and the database writer
+(`storage`: connected, buffered and written rows, last error).
 
 ## Configuration
 
@@ -117,6 +128,68 @@ average), `arb_net_spread_bps{symbol,buy_exchange,sell_exchange}` (current net s
 the reference size, NaN when not evaluable), `arb_opportunities_open`,
 `arb_opportunities_total{...,outcome="recorded"|"too_short"}`, `arb_engine_errors_total`.
 
+## Telegram alerts
+
+Set up once:
+
+1. Create a bot with [@BotFather](https://t.me/BotFather) (`/newbot`) and put its token in
+   `TELEGRAM_BOT_TOKEN`.
+2. Send any message to the bot (or add it to a group and write there), then run
+   `make telegram-chat-id` (`make vps-telegram-chat-id`). It prints
+   `TELEGRAM_CHAT_ID=<id>` for each chat that wrote to the bot in the last 24 hours.
+3. Put that id in `TELEGRAM_CHAT_ID` and check with `make telegram-test`
+   (`make vps-telegram-test`).
+
+Messages:
+
+- an opening alert (net spread and profit at the reference size, VWAPs, fees, maximum
+  profitable size, book ages) and a closing alert (range `[threshold : max]`, duration,
+  peak) per opportunity;
+- system alerts: an exchange disconnected for 30 s, a book unusable for 60 s, and their
+  recoveries, grouped over 15 s;
+- start and stop messages.
+
+After a pair closes, its new opportunities are not alerted during `cooldown_s` (still
+recorded). Sending follows the Telegram limits (1 message per second,
+`max_messages_per_minute`, waits on HTTP 429). Rules: [docs/DECISIONS.md](docs/DECISIONS.md)
+D13.
+
+Metrics:
+
+- `arb_telegram_messages_total{kind,outcome}`
+- `arb_telegram_retries_total{reason}`
+- `arb_telegram_queue_size`
+- `arb_opportunity_alerts_total{outcome}`
+
+## History (PostgreSQL)
+
+| Table / view | Content |
+|---|---|
+| `opportunities` | one row per finished opportunity: `[threshold_bps : max_net_bps]` (`net_bps_range`), start, end, duration, close reason, context of the peak |
+| `spread_samples` (`spread_samples_view`) | net spread at the reference size of every pair, every second, even below the threshold (NULL when not evaluable); one partition per day, kept `spread_samples_retention_days` |
+| `connector_events` | connections, disconnections, resynchronisations |
+| `opportunity_summary`, `opportunity_summary_by_asset` | count, median and max duration, median, p90 and max of `max_net_bps` |
+| `opportunity_max_net_bps_distribution` | opportunities per 5 bps bucket of `max_net_bps` |
+
+```bash
+make vps-db-summary   # summary, latest opportunities, best pairs of the last hour, disk usage
+make vps-db-shell     # psql, e.g. SELECT * FROM opportunity_summary;
+```
+
+The schema is created and upgraded by versioned migrations
+(`src/arbitrage/storage/migrations/`) when the engine connects. If PostgreSQL is
+unreachable, the engine keeps running and buffers the rows (bounded). Measured volume:
+about 400 MB a day of samples with 90 pairs, about 12 GB for the default 30 days. Lower
+`spread_samples_retention_days` on a small disk. Design: [docs/DECISIONS.md](docs/DECISIONS.md)
+D14.
+
+Metrics:
+
+- `arb_storage_connected`
+- `arb_storage_buffered_rows{table}`
+- `arb_storage_rows_written_total{table}`
+- `arb_storage_rows_dropped_total{table,reason}`
+
 ## Development
 
 ```bash
@@ -124,6 +197,8 @@ make install     # uv sync
 make ci          # ruff + mypy --strict + pytest (offline)
 make bench       # detection engine time per book update (CPU only, no network)
 make test-live   # tests against the real exchanges (network)
+make telegram-test  # send a Telegram test message with the .env values
+make db-summary     # database summary (local stack)
 make run         # run the engine on the host, reads .env (listens on 8100)
 ```
 
@@ -140,14 +215,19 @@ src/arbitrage/
   orderbook/       in-memory book store (validity, freshness)
   engine/          detection: book math (VWAP), market constraints, economics,
                    pair evaluation, opportunity lifecycle, event-driven engine, sinks
+  alerts/          Telegram client, send queue (rate limits), message templates,
+                   opportunity alerts (cooldown), system alerts, CLI (test, chat-id)
+  storage/         PostgreSQL writer, records, spread sampler, migrations (SQL)
   dispatcher.py    fan-out of connector events (store, metrics, engine)
   metrics.py       Prometheus metrics
   health.py        /health and /metrics HTTP server
   healthcheck.py   container health probe
 scripts/           ci.sh (lint, types, tests), remote.sh (VPS deployment and tests),
-                   market_report.py (metrics summary), engine_benchmark.py
+                   market_report.py (metrics summary), engine_benchmark.py,
+                   db_summary.sql (database summary)
 tests/unit/        offline tests
-tests/integration/ live tests (marked `live`)
+tests/integration/ live tests (marked `live`), PostgreSQL tests (marked `db`, need
+                   ARB_TEST_DATABASE_URL; run by `make vps-test`)
 ```
 
 ## Exchanges

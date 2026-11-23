@@ -11,7 +11,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
 import orjson
@@ -39,8 +39,10 @@ class HealthReporter:
         startup_grace_s: float = 60.0,
         mode: str = "alert_only",
         markets: MarketRegistry | None = None,
+        extras: Mapping[str, Callable[[], dict[str, Any]]] | None = None,
     ) -> None:
         self._connectors = connectors
+        self._extras = dict(extras or {})
         self._store = store
         self._clock = clock
         self._grace_s = startup_grace_s
@@ -114,6 +116,7 @@ class HealthReporter:
             "books_valid": valid_count,
             "books_total": total,
             "exchanges": exchanges,
+            **{name: provide() for name, provide in self._extras.items()},
         }
 
 

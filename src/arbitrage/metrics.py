@@ -115,6 +115,42 @@ class Metrics:
             ["symbol", "buy_exchange", "sell_exchange", "outcome"],
             registry=r,
         )
+        self.opportunity_alerts = Counter(
+            "arb_opportunity_alerts",
+            "Opened opportunities: alerted, or not alerted because of the cooldown.",
+            ["outcome"],
+            registry=r,
+        )
+        self.telegram_queue = Gauge(
+            "arb_telegram_queue_size", "Telegram messages waiting to be sent.", registry=r
+        )
+        self.telegram_messages = Counter(
+            "arb_telegram_messages",
+            "Telegram messages by outcome: sent, rejected, expired, queue_full, shutdown.",
+            ["kind", "outcome"],
+            registry=r,
+        )
+        self.telegram_retries = Counter(
+            "arb_telegram_retries",
+            "Telegram send retries: rate_limited (HTTP 429) or transient (network, 5xx).",
+            ["reason"],
+            registry=r,
+        )
+        self.storage_connected = Gauge(
+            "arb_storage_connected", "1 while the PostgreSQL connection is up.", registry=r
+        )
+        self.storage_buffered = Gauge(
+            "arb_storage_buffered_rows", "Rows waiting to be written.", ["table"], registry=r
+        )
+        self.storage_rows_written = Counter(
+            "arb_storage_rows_written", "Rows written to PostgreSQL.", ["table"], registry=r
+        )
+        self.storage_rows_dropped = Counter(
+            "arb_storage_rows_dropped",
+            "Rows lost: buffer_full (database unreachable too long) or rejected.",
+            ["table", "reason"],
+            registry=r,
+        )
         build_info = Gauge(
             "arb_build_info", "Build information.", ["version", "revision", "mode"], registry=r
         )

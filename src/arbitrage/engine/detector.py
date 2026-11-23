@@ -15,6 +15,7 @@ import asyncio
 import time
 from collections.abc import Sequence
 from dataclasses import dataclass, field
+from decimal import Decimal
 
 from arbitrage.clock import Clock
 from arbitrage.config import DetectionSection
@@ -110,6 +111,12 @@ class DetectionEngine:
             if pair.key == key:
                 return pair.last if pair.last is not None else pair.unavailable
         return None
+
+    def net_spreads(self) -> list[tuple[OpportunityKey, Decimal | None]]:
+        """Current net spread at the reference size of every pair (None: not evaluable)."""
+        return [
+            (pair.key, pair.last.net_bps if pair.last is not None else None) for pair in self._pairs
+        ]
 
     def state(self, key: OpportunityKey) -> TrackerState | None:
         for pair in self._by_book.get((key.buy_exchange, key.symbol), ()):

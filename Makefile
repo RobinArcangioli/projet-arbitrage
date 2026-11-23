@@ -83,12 +83,29 @@ health: ## Query the engine /health endpoint
 metrics: ## Show the engine arb_* metrics
 	@curl -fsS http://127.0.0.1:$(ENGINE_HTTP_PORT)/metrics | grep -E '^arb_' | grep -v '_created'
 
+.PHONY: telegram-test
+telegram-test: .env ## Send a Telegram test message with the .env token and chat id
+	$(COMPOSE) run --rm --no-deps engine python -m arbitrage.alerts.cli test
+
+.PHONY: telegram-chat-id
+telegram-chat-id: .env ## List the chats that wrote to the bot, with their TELEGRAM_CHAT_ID
+	$(COMPOSE) run --rm --no-deps engine python -m arbitrage.alerts.cli chat-id
+
+.PHONY: db-shell
+db-shell: ## psql shell on the history database
+	$(COMPOSE) exec postgres psql -U arbitrage -d arbitrage
+
+.PHONY: db-summary
+db-summary: ## Opportunity summary per asset and pair of exchanges
+	$(COMPOSE) exec -T postgres psql -U arbitrage -d arbitrage -c 'SELECT * FROM opportunity_summary ORDER BY opportunities DESC'
+
 # ---- test server (OVH VPS, over SSH; nothing listens locally) -------------------------
 # Override the target with REMOTE_HOST=user@host (see scripts/remote.sh).
 
 REMOTE := scripts/remote.sh
 
 .PHONY: vps-check vps-env-init vps-env-edit vps-sync vps-deploy vps-test vps-test-live vps-bench \
+	vps-telegram-test vps-telegram-chat-id vps-db-shell vps-db-summary \
 	vps-health vps-metrics vps-report vps-netcut vps-ps vps-logs vps-restart vps-down vps-ssh
 vps-check: ## VPS: check prerequisites (docker, NTP, disk, port, exchanges)
 	@$(REMOTE) check
@@ -106,6 +123,14 @@ vps-test-live: ## VPS: live exchange tests from the server
 	@$(REMOTE) test-live
 vps-bench: ## VPS: detection engine time per book update, on the server
 	@$(REMOTE) bench
+vps-telegram-test: ## VPS: send a Telegram test message (server .env)
+	@$(REMOTE) telegram-test
+vps-telegram-chat-id: ## VPS: list the chats that wrote to the bot (to fill TELEGRAM_CHAT_ID)
+	@$(REMOTE) telegram-chat-id
+vps-db-shell: ## VPS: psql shell on the history database
+	@$(REMOTE) db-shell
+vps-db-summary: ## VPS: opportunities, samples and connector events in the database
+	@$(REMOTE) db-summary
 vps-health: ## VPS: engine /health
 	@$(REMOTE) health
 vps-metrics: ## VPS: engine arb_* metrics

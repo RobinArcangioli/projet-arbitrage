@@ -236,3 +236,99 @@ Otherwise it is `stale` and excluded. The rule is implemented once in
   read from the exchange's public API rather than its fee schedule page (Phemex, MEXC).
   The taker rate applies to both legs. `FeeProvider` is the interface that phase 2 will
   implement with the account's own rates (authenticated API); it is not implemented.
+
+## D13 — Telegram alerts (2026-11-23)
+
+*Refines specification §6.5.*
+
+- **Sending never slows detection.** Producers only append to a bounded queue
+  (`queue_max_size`; beyond it new messages are dropped and counted). One task sends the
+  messages in order, through the Bot API `sendMessage` method
+  (https://core.telegram.org/bots/api#sendmessage; text cut to 4096 characters).
+- **Telegram limits** (https://core.telegram.org/bots/faq#my-bot-is-hitting-limits-how-do-i-avoid-this):
+  at most one message per second, and at most `max_messages_per_minute` (default 20, the
+  limit for a group) in any 60 s window. On HTTP 429 the sender waits
+  `parameters.retry_after` seconds (https://core.telegram.org/bots/api#responseparameters)
+  and sends the same message again. Network errors and 5xx are retried with a backoff of
+  1 s to 30 s. Any other 4xx (wrong token, unknown chat, bot blocked) drops the message,
+  logged as `telegram_message_rejected`. A message not sent within `max_message_age_s` is
+  dropped. Every outcome is counted in `arb_telegram_messages_total{kind,outcome}`.
+- **Anti-spam.** After any close of a pair `(asset, buy exchange, sell exchange)`, alerted
+  or not, no opening alert is sent for that pair during `cooldown_s`. An opportunity
+  whose opening was not alerted gets no closing alert either. The next opening alert of
+  the pair says how many opportunities were not alerted in between. Every opportunity is
+  recorded in PostgreSQL all the same (`arb_opportunity_alerts_total{outcome}` counts
+  `alerted` and `cooldown`).
+- **System alerts** are checked every second:
+  - an exchange whose connector is not `connected` for `disconnect_alert_after_s` (30 s);
+  - a book of a connected exchange unusable for `book_invalid_alert_after_s` (60 s): gap,
+    stale, crossed, and so on. A book of a disconnected exchange is covered by the
+    exchange alert;
+  - and the recovery of each one alerted.
+  Changes found within `system_alert_group_s` (15 s) of the first one share one message.
+  A network outage, which the six exchanges notice a few seconds apart, thus sends two
+  messages (disconnected, reconnected) instead of twelve (measured with `make vps-netcut`).
+- **Service messages:** started (configuration summary, fees to verify), stopping
+  (uptime, opportunities closed by the shutdown), and the test message of
+  `make telegram-test`.
+- **Graceful stop** (SIGTERM, `docker compose stop`; grace period 30 s):
+  1. Close the opportunities in progress (reason `shutdown`): their closing alerts and rows
+     are queued, as is the pending system group and the stopping message.
+  2. Stop the connectors.
+  3. Send the queued messages and write the buffered rows, for at most 10 s each, in
+     parallel.
+  4. Drop what is left (counted), then close the connections.
+- **Secrets.** The bot token is part of the request URL. It is registered as a secret:
+  every log line is scrubbed of it (`<redacted>`), and the HTTP client loggers are kept at
+  WARNING.
+
+## D14 — History in PostgreSQL (2026-11-23)
+
+*Refines specification §6.6.*
+
+- **Schema.** It follows §6.6, adapted to D1:
+  - one `symbol` column, the same on both legs;
+  - no conversion columns;
+  - amounts suffixed `_usdt`.
+
+  Opportunities are rows built around their range and duration: `threshold_bps` and
+  `max_net_bps`, a generated `net_bps_range` (`numrange`, both bounds included),
+  `started_at`, `ended_at`, `duration_ms`. Each row also keeps the context of the peak:
+  - gross, fees and rebalancing in bps;
+  - VWAPs, taker fees used and book ages;
+  - the maximum profitable size and what limited it.
+
+  A row is written when the opportunity closes. Those still open at shutdown are closed
+  with the reason `shutdown`.
+- **`spread_samples`**: the net spread at the reference size of every ordered pair, every
+  second (`spread_sample_hz`), even below the threshold; NULL when the pair cannot be
+  evaluated. All pairs of one sample share the same `sampled_at` (whole seconds of UTC
+  time), and an instant is never sampled twice.
+  - Pairs are numbered in `spread_pairs` (`smallint`). The view `spread_samples_view`
+    restores asset, symbol and exchanges.
+  - Measured size: about 51 bytes per sample, so about 400 MB a day for 90 pairs and
+    about 12 GB for the default 30 days of retention.
+- **Retention.** `spread_samples` is partitioned by UTC day. The engine creates the
+  partitions ahead and, every hour, drops the partitions whose whole day is older than
+  `spread_samples_retention_days`. A drop is instant and leaves no bloat.
+- **Writer.**
+  - Producers only append to in-memory buffers. One task writes them every second with
+    `COPY`.
+  - While PostgreSQL is unreachable, or a statement takes longer than 30 s (frozen
+    connection), the rows stay buffered and the writer reconnects with a backoff of 1 s to
+    30 s.
+  - The buffers are bounded (`max_buffered_spread_samples`, `max_buffered_records`).
+    Beyond that the oldest rows are dropped and counted.
+  - A batch rejected by PostgreSQL is retried row by row, so only invalid rows are dropped
+    (`arb_storage_rows_dropped_total{table,reason}`).
+- **Migrations**: numbered SQL files in `src/arbitrage/storage/migrations/`
+  (`NNNN_name.sql`). Each is applied once, in its own transaction, at connection time,
+  under an advisory lock, and recorded in `schema_migrations`.
+- **Summary views**:
+  - `opportunity_summary`: per asset and pair of exchanges, count, median and max
+    duration, median, p90 and max of `max_net_bps`;
+  - `opportunity_summary_by_asset`;
+  - `opportunity_max_net_bps_distribution`: 5 bps buckets.
+
+  `make db-summary` / `make vps-db-summary` prints them with the recent samples, the
+  connector events and the disk usage.

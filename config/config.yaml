@@ -53,13 +53,27 @@ detection:
 fees_file: fees.yaml
 
 alerts:
-  telegram:
+  telegram:                          # token and chat id: TELEGRAM_* in .env
     send_on_open: true
     send_on_close: true
-    cooldown_s: 60
-    max_messages_per_minute: 20
-    disconnect_alert_after_s: 30
+    cooldown_s: 60                   # no new opening alert for a pair within this after a close
+    max_messages_per_minute: 20      # Telegram: about 20 per minute in a group, 1 per second
+    disconnect_alert_after_s: 30     # system alert: exchange disconnected for this long
+    book_invalid_alert_after_s: 60   # system alert: book of a connected exchange unusable
+    system_alert_group_s: 15         # system changes within this window: one message
+    queue_max_size: 500              # messages waiting; newer ones dropped beyond this
+    max_message_age_s: 600           # a message not sent within this is dropped
 
 storage:
-  spread_sample_hz: 1
+  postgres:                          # password: POSTGRES_PASSWORD in .env
+    host: postgres                   # compose service name
+    port: 5432
+    database: arbitrage
+    user: arbitrage
+    connect_timeout_s: 10
+  spread_sample_hz: 1                # net spread of every pair, even below the threshold
+  # Measured: about 51 bytes per sample, so about 400 MB of disk per day with six exchanges
+  # and three assets (90 pairs at 1 Hz), about 12 GB for 30 days.
   spread_samples_retention_days: 30
+  max_buffered_spread_samples: 100000  # kept in memory while the database is unreachable
+  max_buffered_records: 10000          # opportunities and connector events, idem

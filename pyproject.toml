@@ -7,7 +7,9 @@ requires-python = ">=3.12"
 dependencies = [
     "aiohttp>=3.14.5",
     # ccxt is pinned exactly: raw-frame recording/replay relies on its internals.
+    "asyncpg>=0.30",
     "ccxt==4.5.93",
+    "httpx>=0.28",
     "orjson>=3.13.0",
     "prometheus-client>=0.26.0",
     # MEXC spot streams are Protocol Buffers; ccxt decodes them with the protobuf runtime and
@@ -32,6 +34,7 @@ packages = ["src/arbitrage"]
 
 [dependency-groups]
 dev = [
+    "asyncpg-stubs>=0.32.0",
     "mypy>=2.4.1",
     "pytest>=9.2.0",
     "pytest-asyncio>=1.5.0",
@@ -78,6 +81,7 @@ asyncio_default_fixture_loop_scope = "function"
 addopts = "-ra --strict-markers -m 'not live'"
 markers = [
     "live: tests that connect to real exchanges over the network (run with `make test-live`)",
+    "db: tests that need PostgreSQL (ARB_TEST_DATABASE_URL); run by `make vps-test`",
 ]
 filterwarnings = [
     "error",

@@ -51,6 +51,8 @@ from arbitrage.models import (
 )
 
 _CLOSE_TIMEOUT_S = 5.0
+# Bound on closing the HTTP session directly when ccxt's ``close()`` did not finish.
+_RELEASE_TIMEOUT_S = 2.0
 # Pause at the end of ccxt's ``close()`` (``Exchange.timeout_on_exit``, 250 ms by default) so
 # that TLS connections finish closing before the event loop moves on; 250 ms is too short
 # for distant servers (about 230 ms round trip from the VPS to Binance in Tokyo).
@@ -303,6 +305,29 @@ class CcxtConnector(MarketDataConnector):
             await asyncio.wait_for(exchange.close(), timeout=_CLOSE_TIMEOUT_S)
         except Exception as exc:
             self._log.warning("exchange_close_failed", error=f"{type(exc).__name__}: {exc}")
+            await self._release_http(exchange)
+
+    async def _release_http(self, exchange: CcxtExchange) -> None:
+        """Close the HTTP session of an instance whose ``close()`` did not finish.
+
+        ccxt's ``Exchange.close()`` first waits for the closing handshake of every WebSocket
+        (``close_ws_clients``), which never completes while the network is down, and only
+        then closes its aiohttp session (ccxt/async_support/base/exchange.py). The
+        WebSockets are opened from that same session (``selected_session = self.session``,
+        then ``session.ws_connect`` in ccxt/async_support/base/ws/client.py), so closing the
+        session and its connector drops them all without any network exchange, instead of
+        leaking them ("Unclosed client session" errors from asyncio).
+        """
+        for name in ("session", "tcp_connector"):
+            resource = getattr(exchange, name, None)
+            if resource is None or getattr(resource, "closed", True):
+                continue
+            try:
+                await asyncio.wait_for(resource.close(), timeout=_RELEASE_TIMEOUT_S)
+            except Exception as exc:
+                self._log.warning(
+                    "exchange_release_failed", resource=name, error=f"{type(exc).__name__}: {exc}"
+                )
 
     def _discover_markets(self, markets: Mapping[str, Any], precision_mode: object) -> list[str]:
         specs: list[MarketSpec] = []

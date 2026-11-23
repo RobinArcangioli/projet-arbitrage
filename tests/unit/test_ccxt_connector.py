@@ -13,6 +13,7 @@ import pytest
 from ccxt.base.decimal_to_precision import TICK_SIZE
 
 from arbitrage.clock import ManualClock, SystemClock
+from arbitrage.connectors import ccxt_connector
 from arbitrage.connectors.ccxt_connector import CcxtConnector, CcxtExchange, RawMessageCallback
 from arbitrage.connectors.exchanges import GapRecovery
 from arbitrage.connectors.guards import GuardFactory
@@ -497,3 +498,32 @@ def test_connector_requires_symbols(harness: Harness) -> None:
             sink=harness.sink,
             clock=SystemClock(),
         )
+
+
+class FakeSession:
+    def __init__(self) -> None:
+        self.closed = False
+
+    async def close(self) -> None:
+        self.closed = True
+
+
+async def test_session_is_released_when_close_hangs(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """On a dead network ccxt's close() waits for WebSocket closing handshakes forever: the
+    HTTP session (which carries the WebSockets) is then closed directly."""
+    monkeypatch.setattr(ccxt_connector, "_CLOSE_TIMEOUT_S", 0.01)
+    connector = await _started(harness)
+    exchange = harness.current
+    session = FakeSession()
+    exchange.session = session  # type: ignore[attr-defined]
+
+    async def hang() -> None:
+        await asyncio.Event().wait()
+
+    exchange.close = hang  # type: ignore[method-assign]
+    exchange.push("BTC/USDT", ccxt.NetworkError("connection reset"))
+    await harness.wait_sessions(2)
+    assert session.closed
+    await connector.stop()

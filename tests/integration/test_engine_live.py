@@ -16,10 +16,17 @@ from pathlib import Path
 import pytest
 
 from arbitrage.app import Application
-from arbitrage.config import Secrets, Settings, load_config
+from arbitrage.config import Settings, load_config
 from arbitrage.engine.types import CloseReason
 from arbitrage.fees import FeeSchedule
-from tests.helpers import SHIPPED_CONFIG, SHIPPED_FEES, OpportunityRecorder
+from tests.helpers import (
+    SHIPPED_CONFIG,
+    SHIPPED_FEES,
+    TEST_SECRETS,
+    FakeTelegram,
+    OpportunityRecorder,
+    unreachable_database,
+)
 from tests.unit.test_app import _free_port
 
 pytestmark = pytest.mark.live
@@ -39,15 +46,19 @@ async def test_opportunities_open_and_close_on_live_books() -> None:
             "http": config.http.model_copy(update={"port": _free_port()}),
         }
     )
-    secrets = Secrets(telegram_bot_token="1:x", telegram_chat_id="1", _env_file=None)  # type: ignore[arg-type]
     settings = Settings(
         config=config,
-        secrets=secrets,
+        secrets=TEST_SECRETS,
         config_path=Path("live-test.yaml"),
         fees=FeeSchedule.load(SHIPPED_FEES),
     )
     recorder = OpportunityRecorder()
-    app = Application(settings, opportunity_sink=recorder)
+    app = Application(
+        settings,
+        opportunity_sink=recorder,
+        telegram_api=FakeTelegram(),
+        database=unreachable_database,
+    )
     stop = asyncio.Event()
     run = asyncio.create_task(app.run(stop))
     await asyncio.sleep(RUN_S)

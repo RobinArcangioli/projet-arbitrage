@@ -12,7 +12,7 @@ import pytest
 from arbitrage import __main__ as entrypoint
 from arbitrage.app import Application
 from arbitrage.clock import Clock, SystemClock
-from arbitrage.config import AppConfig, ConfigError, ExchangeId, Secrets, Settings
+from arbitrage.config import AppConfig, ConfigError, ExchangeId, Settings
 from arbitrage.connectors import factory as factory_module
 from arbitrage.connectors.base import MarketDataConnector, MarketDataSink
 from arbitrage.connectors.factory import build_connectors
@@ -21,12 +21,15 @@ from arbitrage.models import OrderBookUpdate
 from tests.helpers import (
     SHIPPED_FEES,
     TEST_FEES,
+    TEST_SECRETS,
+    FakeTelegram,
     OpportunityRecorder,
     RecordingSink,
     config_dict,
     make_book,
     make_config,
     market_spec,
+    unreachable_database,
     wait_until,
     write_yaml,
 )
@@ -53,8 +56,9 @@ def _free_port() -> int:
 
 
 def _settings(config: AppConfig) -> Settings:
-    secrets = Secrets(telegram_bot_token="1:x", telegram_chat_id="1", _env_file=None)  # type: ignore[arg-type]
-    return Settings(config=config, secrets=secrets, config_path=Path("test.yaml"), fees=TEST_FEES)
+    return Settings(
+        config=config, secrets=TEST_SECRETS, config_path=Path("test.yaml"), fees=TEST_FEES
+    )
 
 
 async def test_application_lifecycle() -> None:
@@ -67,7 +71,13 @@ async def test_application_lifecycle() -> None:
         created.append(connector)
         return [connector]
 
-    app = Application(_settings(config), connector_builder=builder)
+    telegram = FakeTelegram()
+    app = Application(
+        _settings(config),
+        connector_builder=builder,
+        telegram_api=telegram,
+        database=unreachable_database,
+    )
     stop = asyncio.Event()
     run = asyncio.create_task(app.run(stop))
     async with aiohttp.ClientSession() as session:
@@ -79,11 +89,16 @@ async def test_application_lifecycle() -> None:
             except aiohttp.ClientConnectionError:
                 await asyncio.sleep(0.01)
     assert body["exchanges"]["binance"]["books"].keys() == {"BTC/USDT", "ETH/USDT", "SOL/USDT"}
+    assert body["telegram"]["queued"] <= 1
+    assert body["storage"]["connected"] is False
     assert created[0].started
 
     stop.set()
-    await asyncio.wait_for(run, 5)
+    await asyncio.wait_for(run, 10)
     assert created[0].stopped
+    # The queued messages are sent before the process exits (at most 1 per second).
+    assert [text.split(" | ")[0] for text in telegram.sent] == ["▶️ SYSTEM", "⏹ SYSTEM"]
+    assert telegram.closed
 
 
 class QuotingConnector(TrackingConnector):
@@ -129,7 +144,14 @@ async def test_books_flow_to_the_engine_and_opportunities_close_at_shutdown() ->
         return list(connectors)
 
     recorder = OpportunityRecorder()
-    app = Application(_settings(config), connector_builder=builder, opportunity_sink=recorder)
+    telegram = FakeTelegram()
+    app = Application(
+        _settings(config),
+        connector_builder=builder,
+        opportunity_sink=recorder,
+        telegram_api=telegram,
+        database=unreachable_database,
+    )
     stop = asyncio.Event()
     run = asyncio.create_task(app.run(stop))
     await wait_until(lambda: len(recorder.opened) == 1)
@@ -137,10 +159,19 @@ async def test_books_flow_to_the_engine_and_opportunities_close_at_shutdown() ->
     assert recorder.opened[0].key == key
 
     stop.set()
-    await asyncio.wait_for(run, 5)
+    await asyncio.wait_for(run, 15)
     [closed] = recorder.closed
     assert (closed.key, closed.reason) == (key, CloseReason.SHUTDOWN)
     assert all(c.stopped for c in connectors)
+    # Graceful stop: the opportunity is closed first, then every queued alert is sent.
+    started, opened, closing, stopping = telegram.sent
+    assert started.startswith("▶️ SYSTEM | Arbitrage monitor started")
+    assert opened.startswith("🟢 ARB OPEN BTC")
+    assert closing.startswith("⚪ ARB CLOSED BTC | Binance → OKX")
+    assert closing.endswith("Closed because the monitor is stopping.")
+    assert stopping.endswith("opportunities closed by the shutdown: 1")
+    # PostgreSQL unreachable: the row stays buffered (and is reported), nothing blocks.
+    assert app.storage.pending()["opportunities"] == 1
 
 
 def test_enabled_exchange_without_connector_is_rejected(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -164,6 +195,7 @@ def test_main_exits_with_code_2_on_invalid_config(
     monkeypatch.setenv("ARB_CONFIG_PATH", str(path))
     monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "1:x")
     monkeypatch.setenv("TELEGRAM_CHAT_ID", "1")
+    monkeypatch.setenv("POSTGRES_PASSWORD", "test-password")
     monkeypatch.chdir(tmp_path)  # no stray .env file
     assert entrypoint.main() == entrypoint.EXIT_CONFIG_ERROR
     captured = capsys.readouterr()
@@ -180,6 +212,9 @@ def test_main_exits_with_code_2_without_secrets(
     monkeypatch.setenv("ARB_CONFIG_PATH", str(path))
     monkeypatch.delenv("TELEGRAM_BOT_TOKEN", raising=False)
     monkeypatch.delenv("TELEGRAM_CHAT_ID", raising=False)
+    monkeypatch.delenv("POSTGRES_PASSWORD", raising=False)
     monkeypatch.chdir(tmp_path)
     assert entrypoint.main() == entrypoint.EXIT_CONFIG_ERROR
-    assert "TELEGRAM_BOT_TOKEN (environment variable)" in capsys.readouterr().err
+    error = capsys.readouterr().err
+    assert "TELEGRAM_BOT_TOKEN (environment variable)" in error
+    assert "POSTGRES_PASSWORD (environment variable)" in error

@@ -1,6 +1,6 @@
 # Stack run on the test server (OVH VPS, see scripts/remote.sh) or locally.
 # Every published port is bound to 127.0.0.1 only.
-# Milestone 4 adds `postgres`; milestone 5 adds `prometheus` and `grafana` (profile `monitoring`).
+# Milestone 5 adds `prometheus` and `grafana` (profile `monitoring`).
 name: arbitrage
 
 x-logging: &default-logging
@@ -29,10 +29,44 @@ services:
     ports:
       # Container port must match `http.port` in config/config.yaml.
       - "127.0.0.1:${ENGINE_HTTP_PORT:-8100}:8100"
+    depends_on:
+      postgres:
+        condition: service_healthy
     networks:
       - backend
+    # Shutdown: opportunities closed and recorded, Telegram and database queues drained.
     stop_grace_period: 30s
     logging: *default-logging
+
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      # Must match storage.postgres in config/config.yaml (database and user).
+      POSTGRES_DB: arbitrage
+      POSTGRES_USER: arbitrage
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      TZ: UTC
+      PGTZ: UTC
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    ports:
+      # For consultation only (psql, Grafana); the engine uses the internal network.
+      - "127.0.0.1:${POSTGRES_HOST_PORT:-5432}:5432"
+    networks:
+      - backend
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U arbitrage -d arbitrage"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
+    stop_grace_period: 30s
+    logging: *default-logging
+
+volumes:
+  postgres-data:
+    name: arbitrage-postgres-data
 
 networks:
   backend:

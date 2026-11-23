@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import copy
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
@@ -11,9 +12,12 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
+import asyncpg
 import yaml
 
-from arbitrage.config import AppConfig, ConnectorSection, ExchangeId
+from arbitrage.alerts.sender import TelegramSender
+from arbitrage.clock import ManualClock
+from arbitrage.config import AppConfig, ConnectorSection, ExchangeId, Secrets
 from arbitrage.engine.types import OpportunityClosed, OpportunityOpened
 from arbitrage.fees import ExchangeFees, FeeSchedule
 from arbitrage.models import (
@@ -240,6 +244,56 @@ class OpportunityRecorder:
         self.closed.append(event)
 
 
+TEST_SECRETS = Secrets(
+    telegram_bot_token="123456:test-token-not-real",  # type: ignore[arg-type]
+    telegram_chat_id="42",  # type: ignore[arg-type]
+    postgres_password="test-password",  # type: ignore[arg-type]
+    _env_file=None,
+)
+
+
+class FakeTime:
+    """ManualClock plus a ``sleep`` that advances it instantly (then yields once)."""
+
+    def __init__(self, *, start_ms: int = 1_000, start_utc_ms: int = 1_700_000_000_000) -> None:
+        self.clock = ManualClock(
+            start_monotonic_ns=start_ms * 1_000_000, start_time_ns=start_utc_ms * 1_000_000
+        )
+        self.sleeps: list[float] = []
+
+    async def sleep(self, seconds: float) -> None:
+        self.sleeps.append(seconds)
+        self.clock.advance_ms(seconds * 1000)
+        await asyncio.sleep(0)
+
+    def now_ms(self) -> float:
+        return self.clock.monotonic_ns() / 1_000_000
+
+
+class FakeTelegram:
+    """TelegramApi double: records the messages it accepts (with the clock time) and
+    raises the queued ``failures`` first, one per call."""
+
+    def __init__(self, clock: ManualClock | None = None, failures: Sequence[Exception] = ()):
+        self.clock = clock
+        self.failures = list(failures)
+        self.sent: list[str] = []
+        self.sent_at_ms: list[float] = []
+        self.calls = 0
+        self.closed = False
+
+    async def send_message(self, text: str) -> None:
+        self.calls += 1
+        if self.failures:
+            raise self.failures.pop(0)
+        self.sent.append(text)
+        if self.clock is not None:
+            self.sent_at_ms.append(self.clock.monotonic_ns() / 1_000_000)
+
+    async def aclose(self) -> None:
+        self.closed = True
+
+
 async def wait_until(predicate: Callable[[], bool], within_s: float = 2.0) -> None:
     """Poll ``predicate`` until it is true; fail with TimeoutError after ``within_s``."""
 
@@ -248,3 +302,19 @@ async def wait_until(predicate: Callable[[], bool], within_s: float = 2.0) -> No
             await asyncio.sleep(0.001)
 
     await asyncio.wait_for(_poll(), within_s)
+
+
+async def drain(sender: TelegramSender, within_s: float = 5.0) -> None:
+    """Run ``sender`` until its queue is empty (with FakeTime, its waits take no real time)."""
+    task = asyncio.create_task(sender.run())
+    try:
+        assert await sender.flush(within_s)
+    finally:
+        task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await task
+
+
+async def unreachable_database() -> asyncpg.Connection:
+    """``StorageWriter`` connect function for tests without PostgreSQL."""
+    raise OSError("connection refused")

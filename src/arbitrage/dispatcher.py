@@ -30,6 +30,12 @@ class BookListener(Protocol):
         ...
 
 
+class ConnectorEventListener(Protocol):
+    def on_connector_event(self, event: ConnectorEvent) -> None:
+        """A connection lifecycle event (recorded in ``connector_events``)."""
+        ...
+
+
 class MarketDataDispatcher:
     """Implements ``MarketDataSink``; every method is synchronous and non-blocking."""
 
@@ -39,11 +45,13 @@ class MarketDataDispatcher:
         metrics: Metrics,
         markets: MarketRegistry | None = None,
         listener: BookListener | None = None,
+        events: ConnectorEventListener | None = None,
     ) -> None:
         self._store = store
         self._metrics = metrics
         self._markets = markets if markets is not None else MarketRegistry()
         self._listener = listener
+        self._events = events
 
     def on_markets(self, exchange: str, specs: Sequence[MarketSpec]) -> None:
         for spec in self._markets.update(specs):  # logged when new or changed only
@@ -88,6 +96,8 @@ class MarketDataDispatcher:
             self._listener.on_book_changed(exchange, symbol)
 
     def on_connector_event(self, event: ConnectorEvent) -> None:
+        if self._events is not None:
+            self._events.on_connector_event(event)
         fields = {
             "exchange": event.exchange,
             "symbol": event.symbol,

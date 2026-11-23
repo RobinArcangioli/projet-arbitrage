@@ -20,6 +20,7 @@ from arbitrage.clock import ManualClock
 from arbitrage.dispatcher import MarketDataDispatcher
 from arbitrage.engine.detector import DetectionEngine
 from arbitrage.engine.lifecycle import TrackerState
+from arbitrage.engine.sink import FanOutSink, OpportunitySink
 from arbitrage.engine.types import (
     CloseReason,
     OpportunityKey,
@@ -72,7 +73,9 @@ class Env:
         symbols: Sequence[str] = (BTC,),
         fees: FeeProvider = TEST_FEES,
         markets_of: Sequence[str] | None = None,
+        sinks: Sequence[OpportunitySink] = (),
     ) -> None:
+        """``sinks`` receive the events too (after ``self.sink``, the recorder)."""
         self.clock = ManualClock(start_monotonic_ns=1_000 * MS, start_time_ns=T0_UTC_NS)
         self.t0_mono_ns = self.clock.monotonic_ns()
         self.store = BookStore(self.clock, TEST_FRESHNESS)
@@ -92,7 +95,7 @@ class Env:
             exchanges=exchanges,
             symbols=symbols,
             clock=self.clock,
-            sink=self.sink,
+            sink=FanOutSink([self.sink, *sinks]) if sinks else self.sink,
             metrics=self.metrics,
         )
 

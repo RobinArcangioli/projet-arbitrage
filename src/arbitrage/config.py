@@ -140,20 +140,51 @@ class DetectionSection(_Section):
 
 
 class TelegramSection(_Section):
+    """Telegram alerts (specification section 6.5). Token and chat id come from ``.env``."""
+
     send_on_open: bool = True
     send_on_close: bool = True
+    # No new opening alert for the same (asset, buy, sell) during this delay after a close.
     cooldown_s: int = Field(default=60, ge=0)
-    max_messages_per_minute: int = Field(default=20, ge=1)
+    # Telegram allows about 20 messages per minute in a group and one per second in a chat
+    # (https://core.telegram.org/bots/faq#my-bot-is-hitting-limits-how-do-i-avoid-this).
+    max_messages_per_minute: int = Field(default=20, ge=1, le=60)
+    # System alert when an exchange stays disconnected for this long.
     disconnect_alert_after_s: int = Field(default=30, gt=0)
+    # System alert when a book of a connected exchange stays unusable for this long.
+    book_invalid_alert_after_s: int = Field(default=60, gt=0)
+    # System changes found within this window go into one message (a network outage seen by
+    # six exchanges a few seconds apart: one message, not six).
+    system_alert_group_s: int = Field(default=15, ge=0, le=300)
+    # Messages waiting to be sent; beyond this, new messages are dropped (and counted).
+    queue_max_size: int = Field(default=500, ge=10)
+    # A message that could not be sent within this delay (Telegram unreachable) is dropped.
+    max_message_age_s: int = Field(default=600, gt=0)
 
 
 class AlertsSection(_Section):
     telegram: TelegramSection = TelegramSection()
 
 
+class PostgresSection(_Section):
+    """PostgreSQL connection; the password is the POSTGRES_PASSWORD secret."""
+
+    host: str = "postgres"  # compose service name
+    port: int = Field(default=5432, ge=1, le=65535)
+    database: str = "arbitrage"
+    user: str = "arbitrage"
+    connect_timeout_s: float = Field(default=10, gt=0)
+
+
 class StorageSection(_Section):
+    """History in PostgreSQL (specification section 6.6)."""
+
+    postgres: PostgresSection = PostgresSection()
     spread_sample_hz: Decimal = Field(default=Decimal(1), gt=0, le=10)
     spread_samples_retention_days: int = Field(default=30, ge=1)
+    # Rows kept in memory while the database is unreachable; older ones are dropped.
+    max_buffered_spread_samples: int = Field(default=100_000, ge=1000)
+    max_buffered_records: int = Field(default=10_000, ge=100)
 
 
 class AppConfig(_Section):
@@ -225,8 +256,9 @@ class Secrets(BaseSettings):
 
     telegram_bot_token: SecretStr  # TELEGRAM_BOT_TOKEN
     telegram_chat_id: SecretStr  # TELEGRAM_CHAT_ID
+    postgres_password: SecretStr  # POSTGRES_PASSWORD
 
-    @field_validator("telegram_bot_token", "telegram_chat_id")
+    @field_validator("telegram_bot_token", "telegram_chat_id", "postgres_password")
     @classmethod
     def _not_blank(cls, value: SecretStr) -> SecretStr:
         if not value.get_secret_value().strip():
