@@ -13,8 +13,9 @@ from arbitrage.connectors.factory import build_connectors
 from arbitrage.dispatcher import MarketDataDispatcher
 from arbitrage.health import HealthReporter, HttpServer
 from arbitrage.logs import get_logger
+from arbitrage.market_registry import MarketRegistry
 from arbitrage.metrics import Metrics
-from arbitrage.orderbook.store import BookStore
+from arbitrage.orderbook.store import BookStore, FreshnessPolicy
 
 _log = get_logger(__name__)
 
@@ -32,10 +33,17 @@ class Application:
         config = settings.config
         self.settings = settings
         self.clock = clock or SystemClock()
-        self.store = BookStore(self.clock)
+        self.store = BookStore(
+            self.clock,
+            FreshnessPolicy(
+                max_age_ms=config.detection.max_book_age_ms,
+                max_quiet_age_ms=config.connectors.book_silence_timeout_s * 1000,
+            ),
+        )
         self.metrics = Metrics()
-        self.metrics.register_book_state(self.store, self.clock, config.detection.max_book_age_ms)
-        self.dispatcher = MarketDataDispatcher(self.store, self.metrics)
+        self.metrics.register_book_state(self.store, self.clock)
+        self.markets = MarketRegistry()
+        self.dispatcher = MarketDataDispatcher(self.store, self.metrics, self.markets)
         self.connectors = connector_builder(config, self.dispatcher, self.clock)
         for connector in self.connectors:
             for symbol in connector.symbols:
@@ -44,7 +52,7 @@ class Application:
             connectors=self.connectors,
             store=self.store,
             clock=self.clock,
-            max_book_age_ms=config.detection.max_book_age_ms,
+            markets=self.markets,
             mode=config.app.mode.value,
         )
         self.http = HttpServer(

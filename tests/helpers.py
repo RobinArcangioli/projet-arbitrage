@@ -17,9 +17,11 @@ from arbitrage.models import (
     ConnectorEvent,
     ConnectorEventKind,
     InvalidationReason,
+    MarketSpec,
     OrderBook,
     OrderBookUpdate,
 )
+from arbitrage.orderbook.store import FreshnessPolicy
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SHIPPED_CONFIG = REPO_ROOT / "config" / "config.yaml"
@@ -64,15 +66,37 @@ def write_yaml(path: Path, data: Any) -> Path:
     return path
 
 
+# Freshness rule of the shipped configuration (max_book_age_ms, book_silence_timeout_s).
+TEST_FRESHNESS = FreshnessPolicy(max_age_ms=1500, max_quiet_age_ms=90_000)
+
 FAST_CONNECTOR_SETTINGS = ConnectorSection(
     initial_sync_timeout_s=1.0,
     silence_timeout_s=0.2,
+    book_silence_timeout_s=0.2,
     reconnect_initial_delay_s=1.0,
     reconnect_max_delay_s=8.0,
     healthy_session_s=60.0,
     max_resyncs_per_minute=2,
     rest_timeout_s=1.0,
 )
+
+
+def ccxt_market(symbol: str, **overrides: Any) -> dict[str, Any]:
+    """A ccxt spot market structure (https://docs.ccxt.com/#/?id=market-structure)."""
+    base, _, quote = symbol.partition("/")
+    market: dict[str, Any] = {
+        "id": f"{base}{quote}",
+        "symbol": symbol,
+        "base": base,
+        "quote": quote,
+        "type": "spot",
+        "spot": True,
+        "active": True,
+        "precision": {"price": 0.01, "amount": 1e-05},
+        "limits": {"amount": {"min": 1e-05, "max": 9000.0}, "cost": {"min": 5.0, "max": None}},
+    }
+    market.update(overrides)
+    return market
 
 
 def ccxt_book(
@@ -127,10 +151,14 @@ class Invalidation:
 class RecordingSink:
     """MarketDataSink that records everything it receives."""
 
+    markets: list[MarketSpec] = field(default_factory=list)
     updates: list[OrderBookUpdate] = field(default_factory=list)
     invalidations: list[Invalidation] = field(default_factory=list)
     events: list[ConnectorEvent] = field(default_factory=list)
-    raw: list[tuple[str, object]] = field(default_factory=list)
+    raw: list[tuple[str, object, int]] = field(default_factory=list)
+
+    def on_markets(self, exchange: str, specs: Sequence[MarketSpec]) -> None:
+        self.markets.extend(specs)
 
     def on_book_update(self, update: OrderBookUpdate) -> None:
         self.updates.append(update)
@@ -143,8 +171,10 @@ class RecordingSink:
     def on_connector_event(self, event: ConnectorEvent) -> None:
         self.events.append(event)
 
-    def on_raw_message(self, exchange: str, message: object) -> None:
-        self.raw.append((exchange, message))
+    def on_raw_message(
+        self, exchange: str, message: object, connections_alive_mono_ns: int
+    ) -> None:
+        self.raw.append((exchange, message, connections_alive_mono_ns))
 
     def events_of(self, kind: ConnectorEventKind) -> list[ConnectorEvent]:
         return [e for e in self.events if e.kind is kind]

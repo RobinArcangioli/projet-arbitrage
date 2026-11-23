@@ -1,12 +1,16 @@
 """Generic connector built on ccxt's WebSocket order books (``watch_order_book``).
 
 ccxt maintains each local order book (REST snapshot + WebSocket deltas) and validates the
-update sequence / checksum where the exchange provides one. This class adds:
+update sequence / checksum where it implements a check for the exchange. This class adds:
 
+* market discovery: only symbols that resolve to the expected active spot market are
+  watched, and their trading constraints are reported (``MarketSpec``);
 * conversion to immutable top-N ``OrderBook`` snapshots in ``Decimal``;
-* resynchronisation of a single book after a sequence gap or checksum error (ccxt drops the
-  book and re-subscribes with a fresh snapshot on the next ``watch_order_book`` call);
-* detection of crossed or malformed books and of silent streams;
+* recovery from a sequence gap or checksum error reported by ccxt, either for that book
+  only or by restarting the session (``GapRecovery``, per exchange);
+* sequence checks ccxt lacks for some exchanges (``SequenceGuard``);
+* detection of crossed or malformed books, of a silent exchange (no message at all within
+  ``silence_timeout_s``) and of a silent book (no update within ``book_silence_timeout_s``);
 * session restarts with exponential backoff and jitter on connection-level failures.
 
 A *session* is one ccxt exchange instance with all its WebSocket connections. Any
@@ -18,11 +22,10 @@ extra REST snapshots for a guaranteed clean state.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import copy
-import math
 from collections import deque
 from collections.abc import Awaitable, Callable, Mapping, Sequence
-from decimal import Decimal, InvalidOperation
 from typing import Any, Protocol
 
 import ccxt
@@ -32,15 +35,18 @@ from arbitrage.clock import NS_PER_S, Clock
 from arbitrage.config import ConnectorSection
 from arbitrage.connectors.backoff import ExponentialBackoff
 from arbitrage.connectors.base import MarketDataConnector, MarketDataSink
+from arbitrage.connectors.convert import MalformedBookError, book_from_ccxt
+from arbitrage.connectors.exchanges import GapRecovery
+from arbitrage.connectors.guards import GuardFactory, SequenceGuard
+from arbitrage.connectors.markets import MarketMismatchError, market_spec_from_ccxt
 from arbitrage.logs import get_logger
 from arbitrage.models import (
-    BookLevel,
     ConnectorEvent,
     ConnectorEventKind,
     ConnectorHealth,
     ConnectorState,
     InvalidationReason,
-    OrderBook,
+    MarketSpec,
     OrderBookUpdate,
 )
 
@@ -50,10 +56,13 @@ _CLOSE_TIMEOUT_S = 5.0
 # for distant servers (about 230 ms round trip from the VPS to Binance in Tokyo).
 _CCXT_CLOSE_PAUSE_MS = 1000
 _RESYNC_WINDOW_NS = 60 * NS_PER_S
+_MONITOR_INTERVAL_S = 1.0
 
 
 class CcxtExchange(Protocol):
     """The subset of a ``ccxt.pro`` exchange instance used by the connector."""
+
+    precisionMode: Any  # noqa: N815 - ccxt attribute name
 
     async def load_markets(self) -> Mapping[str, Any]: ...
 
@@ -62,12 +71,9 @@ class CcxtExchange(Protocol):
     async def close(self) -> None: ...
 
 
-RawMessageCallback = Callable[[object], None]
+# (frame, connection): the connection is the URL of the ccxt client that received it.
+RawMessageCallback = Callable[[object, str], None]
 ExchangeFactory = Callable[[RawMessageCallback], CcxtExchange]
-
-
-class MalformedBookError(ValueError):
-    pass
 
 
 class _SessionRestart(Exception):  # noqa: N818 - control-flow signal, not an error type
@@ -78,25 +84,33 @@ class _SessionRestart(Exception):  # noqa: N818 - control-flow signal, not an er
 
 
 def make_ccxt_factory(
-    ccxt_id: str, options: Mapping[str, Any], *, rest_timeout_s: float
+    ccxt_id: str,
+    options: Mapping[str, Any],
+    *,
+    rest_timeout_s: float,
+    mixins: Sequence[type] = (),
 ) -> ExchangeFactory:
     """Build a factory of ccxt.pro exchange instances whose raw frames are tapped.
 
-    ccxt hands every decoded WebSocket frame to ``Exchange.route_message`` (see
-    ``ccxt/async_support/base/exchange.py``, ``client()``); a subclass overrides it to
-    report the frame before normal processing.
+    ccxt hands every decoded WebSocket frame (text, JSON, or raw bytes for binary
+    protocols) to ``Exchange.route_message`` (``ccxt/async_support/base/exchange.py``); a
+    subclass overrides it to report the frame, with the URL of the receiving client, before
+    normal processing. ccxt keys its clients by URL, one WebSocket connection each; some
+    exchanges spread subscriptions over several (binance: ``stream()`` in
+    ``ccxt/pro/binance.py`` gives each subscription its own stream index). ``mixins`` are
+    placed before the ccxt class to correct its behaviour (``connectors/fixes.py``).
     """
     base_cls: Any = getattr(ccxt.pro, ccxt_id)
 
     def route_message(self: Any, client: Any, message: Any) -> Any:
         callback = self._arb_on_raw_message
         if callback is not None:
-            callback(message)
+            callback(message, str(getattr(client, "url", "")))
         return base_cls.route_message(self, client, message)
 
     tapped_cls: Any = type(
         f"Tapped{base_cls.__name__}",
-        (base_cls,),
+        (*mixins, base_cls),
         {"route_message": route_message, "_arb_on_raw_message": None},
     )
 
@@ -117,78 +131,6 @@ def make_ccxt_factory(
     return factory
 
 
-def to_decimal(value: object) -> Decimal:
-    """Convert a ccxt numeric value to ``Decimal`` without float rounding artefacts.
-
-    ccxt parses the exchange's decimal strings into floats. ``repr`` of a float is the
-    shortest string that round-trips to the same float, which is the original decimal
-    string for any value with at most 15 significant digits (prices and amounts here
-    have far fewer). See docs/DECISIONS.md, D3.
-    """
-    if isinstance(value, float):
-        if not math.isfinite(value):
-            raise MalformedBookError(f"non-finite number {value!r}")
-        return Decimal(repr(value))
-    if isinstance(value, int) and not isinstance(value, bool):
-        return Decimal(value)
-    if isinstance(value, str):
-        try:
-            result = Decimal(value)
-        except InvalidOperation as exc:
-            raise MalformedBookError(f"invalid number {value!r}") from exc
-        if not result.is_finite():
-            raise MalformedBookError(f"non-finite number {value!r}")
-        return result
-    raise MalformedBookError(f"unsupported number type {type(value).__name__}")
-
-
-def _parse_side(levels: object, depth: int, *, descending: bool) -> tuple[BookLevel, ...]:
-    if not isinstance(levels, list):
-        raise MalformedBookError("order book side missing")
-    parsed: list[BookLevel] = []
-    previous: Decimal | None = None
-    for entry in levels[:depth]:
-        try:
-            price, amount = to_decimal(entry[0]), to_decimal(entry[1])
-        except (TypeError, IndexError) as exc:
-            raise MalformedBookError(f"invalid level {entry!r}") from exc
-        if price <= 0 or amount <= 0:
-            raise MalformedBookError(f"non-positive level {entry!r}")
-        if previous is not None and (price >= previous if descending else price <= previous):
-            raise MalformedBookError("levels are not strictly sorted")
-        previous = price
-        parsed.append(BookLevel(price, amount))
-    return tuple(parsed)
-
-
-def _optional_int(value: object) -> int | None:
-    if isinstance(value, bool) or not isinstance(value, int | float):
-        return None
-    return int(value)
-
-
-def book_from_ccxt(
-    raw: Mapping[str, Any],
-    *,
-    exchange: str,
-    symbol: str,
-    depth: int,
-    received_mono_ns: int,
-    received_utc_ns: int,
-) -> OrderBook:
-    """Normalise a ccxt order book structure (https://docs.ccxt.com/#/?id=order-book-structure)."""
-    return OrderBook(
-        exchange=exchange,
-        symbol=symbol,
-        bids=_parse_side(raw.get("bids"), depth, descending=True),
-        asks=_parse_side(raw.get("asks"), depth, descending=False),
-        received_mono_ns=received_mono_ns,
-        received_utc_ns=received_utc_ns,
-        exchange_ts_ms=_optional_int(raw.get("timestamp")),
-        sequence=_optional_int(raw.get("nonce")),
-    )
-
-
 class CcxtConnector(MarketDataConnector):
     def __init__(
         self,
@@ -201,6 +143,8 @@ class CcxtConnector(MarketDataConnector):
         sink: MarketDataSink,
         clock: Clock,
         watch_limit: int | None = None,
+        gap_recovery: GapRecovery = GapRecovery.SESSION,
+        guard: GuardFactory | None = None,
         backoff: ExponentialBackoff | None = None,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     ) -> None:
@@ -214,6 +158,8 @@ class CcxtConnector(MarketDataConnector):
         self._sink = sink
         self._clock = clock
         self._watch_limit = watch_limit
+        self._gap_recovery = gap_recovery
+        self._guard_factory = guard
         self._backoff = backoff or ExponentialBackoff(
             settings.reconnect_initial_delay_s, settings.reconnect_max_delay_s
         )
@@ -230,6 +176,13 @@ class CcxtConnector(MarketDataConnector):
         self._last_message_mono_ns: int | None = None
         self._last_error: str | None = None
         self._resyncs: dict[str, deque[int]] = {s: deque() for s in self._symbols}
+        # Per-session state, reset by _supervise for every new ccxt instance.
+        self._guard: SequenceGuard | None = None
+        self._market_ids: dict[str, str] = {}  # exchange market id -> unified symbol
+        self._session_last_message_mono_ns: int | None = None
+        self._connection_last_message_mono_ns: dict[str, int] = {}  # by connection URL
+        self._restart: _SessionRestart | None = None
+        self._restart_event = asyncio.Event()
 
     # -- MarketDataConnector -------------------------------------------------------------
 
@@ -272,6 +225,12 @@ class CcxtConnector(MarketDataConnector):
         attempt = 0
         while not self._stopping:
             exchange = self._factory(self._on_raw_message)
+            self._guard = self._guard_factory(exchange) if self._guard_factory else None
+            self._market_ids = {}
+            self._session_last_message_mono_ns = None
+            self._connection_last_message_mono_ns = {}
+            self._restart = None
+            self._restart_event = asyncio.Event()
             self._sessions += 1
             if self._sessions > 1:
                 self._reconnects += 1
@@ -310,7 +269,7 @@ class CcxtConnector(MarketDataConnector):
         markets = await asyncio.wait_for(
             exchange.load_markets(), timeout=self._settings.initial_sync_timeout_s
         )
-        symbols = self._available_symbols(markets)
+        symbols = self._discover_markets(markets, exchange.precisionMode)
         if not symbols:
             raise _SessionRestart(
                 InvalidationReason.UNAVAILABLE, "none of the requested symbols is available"
@@ -319,6 +278,7 @@ class CcxtConnector(MarketDataConnector):
             asyncio.create_task(self._watch_symbol(exchange, symbol), name=f"watch:{symbol}")
             for symbol in symbols
         ]
+        tasks.append(asyncio.create_task(self._monitor_session(), name="monitor"))
         try:
             done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_EXCEPTION)
         finally:
@@ -344,12 +304,18 @@ class CcxtConnector(MarketDataConnector):
         except Exception as exc:
             self._log.warning("exchange_close_failed", error=f"{type(exc).__name__}: {exc}")
 
-    def _available_symbols(self, markets: Mapping[str, Any]) -> list[str]:
-        available: list[str] = []
+    def _discover_markets(self, markets: Mapping[str, Any], precision_mode: object) -> list[str]:
+        specs: list[MarketSpec] = []
         for symbol in self._symbols:
-            market = markets.get(symbol)
-            if market is None or not market.get("spot") or market.get("active") is False:
-                detail = f"{symbol} is not an active spot market on {self._exchange}"
+            try:
+                spec = market_spec_from_ccxt(
+                    exchange=self._exchange,
+                    symbol=symbol,
+                    market=markets.get(symbol),
+                    ccxt_precision_mode=precision_mode,
+                )
+            except MarketMismatchError as exc:
+                detail = str(exc)
                 self._sink.on_book_invalidated(
                     self._exchange, symbol, InvalidationReason.UNAVAILABLE, detail
                 )
@@ -360,8 +326,28 @@ class CcxtConnector(MarketDataConnector):
                     detail=detail,
                 )
                 continue
-            available.append(symbol)
-        return available
+            specs.append(spec)
+        self._market_ids = {spec.market_id: spec.symbol for spec in specs}
+        if specs:
+            self._sink.on_markets(self._exchange, specs)
+        return [spec.symbol for spec in specs]
+
+    async def _monitor_session(self) -> None:
+        """Ends the session on a restart request (sequence guard) or when the exchange
+        has been completely silent for ``silence_timeout_s`` after its first message."""
+        limit_s = self._settings.silence_timeout_s
+        interval_s = min(_MONITOR_INTERVAL_S, limit_s / 4)
+        while True:
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(self._restart_event.wait(), timeout=interval_s)
+            if self._restart is not None:
+                raise self._restart
+            last = self._session_last_message_mono_ns
+            if last is not None and (self._clock.monotonic_ns() - last) / NS_PER_S > limit_s:
+                raise _SessionRestart(
+                    InvalidationReason.STALE_STREAM,
+                    f"no message from {self._exchange} within {limit_s:g} s",
+                )
 
     # -- per-symbol stream ---------------------------------------------------------------
 
@@ -369,7 +355,9 @@ class CcxtConnector(MarketDataConnector):
         first = True  # waiting for the first book of a (re)synchronisation
         while True:
             timeout = (
-                self._settings.initial_sync_timeout_s if first else self._settings.silence_timeout_s
+                self._settings.initial_sync_timeout_s
+                if first
+                else self._settings.book_silence_timeout_s
             )
             try:
                 raw = await asyncio.wait_for(
@@ -379,9 +367,11 @@ class CcxtConnector(MarketDataConnector):
                 detail = f"no {symbol} order book update within {timeout:g} s"
                 raise _SessionRestart(InvalidationReason.STALE_STREAM, detail) from exc
             except ccxt.InvalidNonce as exc:  # includes ccxt.ChecksumError
+                detail = f"{symbol}: {type(exc).__name__}: {exc}"
+                if self._gap_recovery is GapRecovery.SESSION:
+                    raise _SessionRestart(InvalidationReason.SEQUENCE_GAP, detail) from exc
                 # ccxt has already dropped its local book and subscription for this symbol;
                 # the next watch_order_book call re-subscribes and fetches a fresh snapshot.
-                detail = f"{type(exc).__name__}: {exc}"
                 self._resync(symbol, InvalidationReason.SEQUENCE_GAP, detail)
                 if self._too_many_resyncs(symbol):
                     raise _SessionRestart(
@@ -411,6 +401,8 @@ class CcxtConnector(MarketDataConnector):
                 self._resync(symbol, InvalidationReason.CROSSED_BOOK, detail)
                 raise _SessionRestart(InvalidationReason.CROSSED_BOOK, detail)
 
+            if self._restart is not None:  # a gap was seen in a frame ccxt just applied
+                raise self._restart
             if not self._session_has_data:
                 self._session_has_data = True
                 self._set_state(ConnectorState.CONNECTED)
@@ -420,9 +412,32 @@ class CcxtConnector(MarketDataConnector):
 
     # -- helpers -------------------------------------------------------------------------
 
-    def _on_raw_message(self, message: object) -> None:
-        self._last_message_mono_ns = self._clock.monotonic_ns()
-        self._sink.on_raw_message(self._exchange, message)
+    def _on_raw_message(self, message: object, connection: str) -> None:
+        now = self._clock.monotonic_ns()
+        self._last_message_mono_ns = self._session_last_message_mono_ns = now
+        last_by_connection = self._connection_last_message_mono_ns
+        last_by_connection[connection] = now
+        # The oldest last frame among the session's connections: all of them are alive
+        # since then, which keeps unchanged books usable (orderbook/store.py).
+        self._sink.on_raw_message(self._exchange, message, min(last_by_connection.values()))
+        guard = self._guard
+        if guard is None or self._restart is not None:
+            return
+        # Runs inside ccxt's message handler, before ccxt applies the frame: it must not
+        # raise. A gap invalidates the book at once and asks for a session restart.
+        try:
+            gap = guard.check(message)
+        except Exception as exc:
+            gap = ("", f"sequence check failed: {type(exc).__name__}: {exc}")
+        if gap is None:
+            return
+        market_id, detail = gap
+        symbol = self._market_ids.get(market_id)
+        detail = f"{symbol or market_id or self._exchange}: {detail}"
+        for affected in (symbol,) if symbol else self._symbols:
+            self._resync(affected, InvalidationReason.SEQUENCE_GAP, detail)
+        self._restart = _SessionRestart(InvalidationReason.SEQUENCE_GAP, detail)
+        self._restart_event.set()
 
     def _resync(self, symbol: str, reason: InvalidationReason, detail: str) -> None:
         self._sink.on_book_invalidated(self._exchange, symbol, reason, detail)

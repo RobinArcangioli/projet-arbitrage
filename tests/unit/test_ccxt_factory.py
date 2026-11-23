@@ -11,10 +11,9 @@ from arbitrage.connectors.exchanges import BINANCE, PROFILES
 
 
 async def test_factory_builds_public_only_spot_instances() -> None:
-    received: list[object] = []
     factory = make_ccxt_factory(BINANCE.ccxt_id, BINANCE.ccxt_options, rest_timeout_s=7)
-    exchange: Any = factory(received.append)
-    other: Any = factory(received.append)
+    exchange: Any = factory(lambda *_: None)
+    other: Any = factory(lambda *_: None)
     try:
         assert exchange.id == "binance"
         assert not exchange.apiKey
@@ -32,13 +31,13 @@ async def test_factory_builds_public_only_spot_instances() -> None:
 
 
 async def test_factory_taps_every_routed_frame() -> None:
-    received: list[object] = []
+    received: list[tuple[object, str]] = []
     factory = make_ccxt_factory(BINANCE.ccxt_id, BINANCE.ccxt_options, rest_timeout_s=7)
-    exchange: Any = factory(received.append)
+    exchange: Any = factory(lambda message, connection: received.append((message, connection)))
     try:
         frame = {"result": None, "id": 999}  # a subscription ack with no pending request
         exchange.route_message(client=_FakeClient(), message=frame)
-        assert received == [frame]
+        assert received == [(frame, _FakeClient.url)]  # with the receiving connection
     finally:
         await exchange.close()
 

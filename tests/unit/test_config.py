@@ -32,9 +32,24 @@ def test_shipped_config_is_valid() -> None:
     config = load_config(SHIPPED_CONFIG)
     assert config.app.mode is RunMode.ALERT_ONLY
     assert config.reference_currency == "USDT"
-    assert config.enabled_exchanges == [ExchangeId.BINANCE]
+    assert config.enabled_exchanges == list(ExchangeId)  # all six exchanges
     assert config.symbols == ["BTC/USDT", "ETH/USDT", "SOL/USDT"]
     assert config.detection.reference_trade_size_usdt == Decimal(5000)
+
+
+def test_book_silence_cannot_be_shorter_than_exchange_silence(tmp_path: Path) -> None:
+    data = config_dict(connectors={"silence_timeout_s": 30, "book_silence_timeout_s": 10})
+    with pytest.raises(ConfigError, match="book_silence_timeout_s must be >= silence_timeout_s"):
+        _load(tmp_path, data)
+
+
+def test_book_age_cannot_exceed_the_quiet_book_limit(tmp_path: Path) -> None:
+    data = config_dict(
+        connectors={"silence_timeout_s": 1, "book_silence_timeout_s": 1},
+        detection={"max_book_age_ms": 1001},
+    )
+    with pytest.raises(ConfigError, match="max_book_age_ms must not exceed"):
+        _load(tmp_path, data)
 
 
 def test_shipped_config_lists_no_bitstamp() -> None:

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from decimal import Decimal
 
 from aiohttp.test_utils import TestClient, TestServer
 from prometheus_client import CONTENT_TYPE_LATEST
@@ -8,10 +9,17 @@ from prometheus_client import CONTENT_TYPE_LATEST
 from arbitrage.clock import ManualClock
 from arbitrage.connectors.base import MarketDataConnector
 from arbitrage.health import HealthReporter, HttpServer
+from arbitrage.market_registry import MarketRegistry
 from arbitrage.metrics import Metrics
-from arbitrage.models import ConnectorHealth, ConnectorState, InvalidationReason
+from arbitrage.models import (
+    ConnectorHealth,
+    ConnectorState,
+    InvalidationReason,
+    MarketSpec,
+    PrecisionMode,
+)
 from arbitrage.orderbook.store import BookStore
-from tests.helpers import make_book
+from tests.helpers import TEST_FRESHNESS, make_book
 
 
 class StaticConnector(MarketDataConnector):
@@ -47,12 +55,11 @@ class StaticConnector(MarketDataConnector):
 
 def _setup() -> tuple[ManualClock, BookStore, HealthReporter]:
     clock = ManualClock(start_monotonic_ns=1)
-    store = BookStore(clock)
+    store = BookStore(clock, TEST_FRESHNESS)
     reporter = HealthReporter(
         connectors=[StaticConnector("binance", ["BTC/USDT", "ETH/USDT"])],
         store=store,
         clock=clock,
-        max_book_age_ms=1500,
         startup_grace_s=60,
     )
     return clock, store, reporter
@@ -95,6 +102,27 @@ def test_outage_within_grace_is_not_masked() -> None:
     assert reporter.report()["status"] == "down"
 
 
+def test_quiet_books_stay_valid_while_the_connection_is_alive() -> None:
+    clock, store, reporter = _setup()
+    _feed(clock, store, "BTC/USDT")
+    _feed(clock, store, "ETH/USDT")
+    clock.advance_ms(5_000)  # unchanged books, older than max_book_age_ms
+    _feed(clock, store, "BTC/USDT")
+    store.mark_alive("binance", clock.monotonic_ns())  # but the connection is delivering
+    report = reporter.report()
+    books = report["exchanges"]["binance"]["books"]
+    assert report["status"] == "ok"
+    assert (books["BTC/USDT"]["freshness"], books["ETH/USDT"]["freshness"]) == (
+        "updated",
+        "quiet",
+    )
+
+    clock.advance_ms(1_501)  # silence on the connection: quiet books are dropped
+    report = reporter.report()
+    assert report["exchanges"]["binance"]["books"]["ETH/USDT"]["freshness"] == "stale"
+    assert report["books_valid"] == 0
+
+
 def test_report_details() -> None:
     clock, store, reporter = _setup()
     _feed(clock, store, "BTC/USDT")
@@ -105,6 +133,7 @@ def test_report_details() -> None:
         "valid": True,
         "status": "live",
         "reason": None,
+        "freshness": "updated",
         "age_ms": 12.5,
         "best_bid": "100",
         "best_ask": "101",
@@ -131,3 +160,39 @@ async def test_http_endpoints() -> None:
         assert response.status == 200
         assert response.headers["Content-Type"] == CONTENT_TYPE_LATEST
         assert "arb_build_info" in await response.text()
+
+
+def test_report_shows_market_constraints() -> None:
+    clock = ManualClock(start_monotonic_ns=1)
+    store = BookStore(clock, TEST_FRESHNESS)
+    registry = MarketRegistry()
+    registry.update(
+        [
+            MarketSpec(
+                exchange="binance",
+                symbol="BTC/USDT",
+                market_id="BTCUSDT",
+                precision_mode=PrecisionMode.TICK_SIZE,
+                price_precision=Decimal("0.01"),
+                amount_precision=Decimal("0.00001"),
+                min_amount=Decimal("0.00001"),
+                min_cost_usdt=Decimal(5),
+            )
+        ]
+    )
+    reporter = HealthReporter(
+        connectors=[StaticConnector("binance", ["BTC/USDT"])],
+        store=store,
+        clock=clock,
+        markets=registry,
+    )
+    _feed(clock, store, "BTC/USDT")
+    market = reporter.report()["exchanges"]["binance"]["books"]["BTC/USDT"]["market"]
+    assert market == {
+        "id": "BTCUSDT",
+        "precision_mode": "tick_size",
+        "price_precision": "0.01",
+        "amount_precision": "0.00001",
+        "min_amount": "0.00001",
+        "min_cost_usdt": "5",
+    }

@@ -10,14 +10,14 @@ http:
   host: 0.0.0.0              # inside the container; published on 127.0.0.1 only by compose
   port: 8100                 # serves /health and /metrics (must match docker-compose.yml)
 
-# Supported exchanges. Connectors for the disabled ones are delivered in milestone 2.
+# Supported exchanges (spot markets, public data only). See README for the documentation used.
 exchanges:
   binance:  { enabled: true }
-  okx:      { enabled: false }
-  bybit:    { enabled: false }
-  phemex:   { enabled: false }
-  mexc:     { enabled: false }
-  bitfinex: { enabled: false }
+  okx:      { enabled: true }
+  bybit:    { enabled: true }
+  phemex:   { enabled: true }
+  mexc:     { enabled: true }
+  bitfinex: { enabled: true }
 
 # Monitored markets are <asset>/<reference_currency> on every enabled exchange.
 assets: [BTC, ETH, SOL]
@@ -25,7 +25,8 @@ reference_currency: USDT     # single reference currency: every amount is in USD
 
 connectors:
   initial_sync_timeout_s: 30     # max wait for markets + first snapshot of a (re)sync
-  silence_timeout_s: 10          # no update for this long on a book -> reconnect
+  silence_timeout_s: 20          # no message at all from an exchange for this long -> reconnect
+  book_silence_timeout_s: 90     # no update of one book for this long -> reconnect
   reconnect_initial_delay_s: 1   # exponential backoff with jitter...
   reconnect_max_delay_s: 60      # ...capped at this delay
   healthy_session_s: 60          # a session this long resets the backoff
@@ -34,7 +35,10 @@ connectors:
 
 detection:
   order_book_depth: 20               # levels kept per side
-  max_book_age_ms: 1500              # older books are excluded (local receive time)
+  # A book older than this (local receive time) is excluded, unless every connection of
+  # its exchange delivered a frame within this time: an unchanged book on a live stream
+  # stays usable up to connectors.book_silence_timeout_s (docs/DECISIONS.md D11).
+  max_book_age_ms: 1500
   min_net_profit_bps: 10             # threshold = lower bound of the recorded range
   min_net_profit_usdt: 5
   min_persistence_ms: 300

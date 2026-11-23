@@ -17,13 +17,13 @@ install: ## Install the locked dependencies into .venv
 
 .PHONY: lint
 lint: ## Ruff lint + format check
-	uv run ruff check src tests
-	uv run ruff format --check src tests
+	uv run ruff check src tests scripts
+	uv run ruff format --check src tests scripts
 
 .PHONY: format
 format: ## Apply ruff formatting and safe fixes
-	uv run ruff format src tests
-	uv run ruff check --fix src tests
+	uv run ruff format src tests scripts
+	uv run ruff check --fix src tests scripts
 
 .PHONY: typecheck
 typecheck: ## Mypy (strict)
@@ -85,7 +85,7 @@ metrics: ## Show the engine arb_* metrics
 REMOTE := scripts/remote.sh
 
 .PHONY: vps-check vps-env-init vps-env-edit vps-sync vps-deploy vps-test vps-test-live \
-	vps-health vps-metrics vps-netcut vps-ps vps-logs vps-restart vps-down vps-ssh
+	vps-health vps-metrics vps-report vps-netcut vps-ps vps-logs vps-restart vps-down vps-ssh
 vps-check: ## VPS: check prerequisites (docker, NTP, disk, port, exchanges)
 	@$(REMOTE) check
 vps-env-init: ## VPS: create the server .env from .env.example (once)
@@ -104,6 +104,8 @@ vps-health: ## VPS: engine /health
 	@$(REMOTE) health
 vps-metrics: ## VPS: engine arb_* metrics
 	@$(REMOTE) metrics
+vps-report: ## VPS: latency and book update intervals per exchange
+	@$(REMOTE) report
 vps-netcut: ## VPS: simulate a network outage of the engine (OUTAGE_S=30)
 	@$(REMOTE) netcut $(or $(OUTAGE_S),30)
 vps-ps: ## VPS: service status

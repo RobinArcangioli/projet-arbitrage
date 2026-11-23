@@ -6,9 +6,10 @@ real depth of the books. **It never places orders and uses no private API key.**
 USDT is the single reference currency: every amount is expressed in USDT
 (see [docs/DECISIONS.md](docs/DECISIONS.md)).
 
-> Status: **milestone 1 (foundation)** — configuration, structured logs, Docker stack,
-> Binance connector with live `BTC/ETH/SOL-USDT` books, `/health` and `/metrics`.
-> Detection, Telegram alerts and storage arrive in later milestones.
+> Status: **milestone 2 (multi-exchange)** — live `BTC/ETH/SOL-USDT` books on Binance,
+> OKX, Bybit, Phemex, MEXC and Bitfinex, market discovery with trading constraints,
+> `/health` and `/metrics`. Detection, Telegram alerts and storage arrive in later
+> milestones.
 
 ## Requirements
 
@@ -35,6 +36,7 @@ make vps-deploy      # copy the working tree, build the image, (re)start the sta
 make vps-ps          # STATUS shows "(healthy)" while /health answers HTTP 200
 make vps-health      # JSON status of every exchange and book
 make vps-metrics     # Prometheus metrics (arb_*)
+make vps-report      # latency and book update intervals per exchange
 make vps-logs        # follow the JSON logs (Ctrl-C to quit)
 make vps-netcut      # cut the engine network for OUTAGE_S seconds (default 30), then check recovery
 make vps-restart     # restart the engine (reloads config/)
@@ -113,10 +115,32 @@ tests/unit/        offline tests
 tests/integration/ live tests (marked `live`)
 ```
 
-## Exchange API references
+## Exchanges
 
-| Exchange | WebSocket documentation used |
-|---|---|
-| Binance (spot) | https://developers.binance.com/docs/binance-spot-api-docs/web-socket-streams |
+All six exchanges are reached through [ccxt](https://github.com/ccxt/ccxt) (pinned
+version) on their public spot market data; no API key is used. Each connector's settings,
+and the documented facts they rely on, are in
+[src/arbitrage/connectors/exchanges.py](src/arbitrage/connectors/exchanges.py).
 
-Other exchanges are added in milestone 2.
+| Exchange | Order book stream | Integrity check | Documentation used |
+|---|---|---|---|
+| Binance | `<symbol>@depth@100ms` + 1000-level REST snapshot | update ids `U`/`u` (ccxt), book resync | https://developers.binance.com/docs/binance-spot-api-docs/web-socket-streams |
+| OKX | `books` (400 levels, 100 ms) | `seqId`/`prevSeqId` (ccxt), book resync | https://www.okx.com/docs-v5/en/#order-book-trading-market-data-ws-order-book-channel |
+| Bybit | `orderbook.50.<symbol>` (20 ms) | none published (snapshots reset the book) | https://bybit-exchange.github.io/docs/v5/websocket/public/orderbook |
+| Phemex | `orderbook.subscribe` (30 levels, 20 ms; scaled integers) | none published (snapshot every 60 s) | https://phemex-docs.github.io/#spot-websocket-api |
+| MEXC | `spot@public.aggre.depth.v3.api.pb@100ms@<symbol>` (protobuf) + 5000-level REST snapshot | `fromVersion`/`toVersion` (this project), session restart | https://www.mexc.com/api-docs/spot-v3/websocket-market-streams/diffdepth-stream |
+| Bitfinex | `book` P0/F0, 25 levels | CRC32 checksum of the top 25 levels (ccxt), session restart | https://docs.bitfinex.com/reference/ws-public-books |
+
+Symbols are normalised by ccxt and checked at every connection: `BTC/USDT` must resolve
+to an active spot market quoted in USDT (`BTCUSDT`, `BTC-USDT`, `sBTCUSDT`, or `tBTCUST`
+on Bitfinex, which calls Tether `UST`). The trading constraints of each market (price
+and amount precision, minimum amount, minimum cost in USDT) are logged
+(`market_discovered`) and shown in `/health`.
+
+A book is used only while it is fresh: updated within `max_book_age_ms`, or unchanged
+but carried by connections that are all still delivering frames (see
+[docs/DECISIONS.md](docs/DECISIONS.md) D11). `/health` shows each book's `freshness`
+(`updated`, `quiet` or `stale`).
+
+`make vps-report` summarises, per exchange, the latency between the exchange's event time
+and local receipt and the time between two updates of each book.

@@ -22,6 +22,7 @@ from arbitrage import revision
 from arbitrage.clock import NS_PER_MS, NS_PER_S, Clock
 from arbitrage.connectors.base import MarketDataConnector
 from arbitrage.logs import get_logger
+from arbitrage.market_registry import MarketRegistry
 from arbitrage.metrics import Metrics
 from arbitrage.orderbook.store import BookStore
 
@@ -35,16 +36,16 @@ class HealthReporter:
         connectors: Sequence[MarketDataConnector],
         store: BookStore,
         clock: Clock,
-        max_book_age_ms: float,
         startup_grace_s: float = 60.0,
         mode: str = "alert_only",
+        markets: MarketRegistry | None = None,
     ) -> None:
         self._connectors = connectors
         self._store = store
         self._clock = clock
-        self._max_age_ms = max_book_age_ms
         self._grace_s = startup_grace_s
         self._mode = mode
+        self._markets = markets if markets is not None else MarketRegistry()
         self._started_mono_ns = clock.monotonic_ns()
         self._all_valid_seen = False
 
@@ -62,18 +63,29 @@ class HealthReporter:
                 if entry is None:
                     books[symbol] = {"valid": False, "status": "syncing", "reason": None}
                     continue
-                is_valid = entry.is_valid(now, self._max_age_ms)
+                is_valid = self._store.is_valid(entry, now)
                 valid_count += is_valid
                 book = entry.book
                 books[symbol] = {
                     "valid": is_valid,
                     "status": entry.status.value,
                     "reason": entry.invalid_reason.value if entry.invalid_reason else None,
+                    "freshness": self._store.freshness(entry, now).value,
                     "age_ms": round(book.age_ms(now), 1) if book else None,
                     "best_bid": str(book.best_bid.price) if book and book.best_bid else None,
                     "best_ask": str(book.best_ask.price) if book and book.best_ask else None,
                     "levels": [len(book.bids), len(book.asks)] if book else None,
                 }
+                spec = self._markets.get(health.exchange, symbol)
+                if spec is not None:
+                    books[symbol]["market"] = {
+                        "id": spec.market_id,
+                        "precision_mode": spec.precision_mode.value,
+                        "price_precision": _text(spec.price_precision),
+                        "amount_precision": _text(spec.amount_precision),
+                        "min_amount": _text(spec.min_amount),
+                        "min_cost_usdt": _text(spec.min_cost_usdt),
+                    }
             last_msg = health.last_message_mono_ns
             exchanges[health.exchange] = {
                 "state": health.state.value,
@@ -142,3 +154,7 @@ class HttpServer:
         return web.Response(
             body=self._metrics.render(), headers={"Content-Type": CONTENT_TYPE_LATEST}
         )
+
+
+def _text(value: object) -> str | None:
+    return None if value is None else str(value)

@@ -13,13 +13,23 @@ from prometheus_client.core import GaugeMetricFamily, Metric
 from prometheus_client.registry import Collector
 
 from arbitrage import __version__, revision
-from arbitrage.clock import NS_PER_MS, Clock
+from arbitrage.clock import NS_PER_MS, NS_PER_S, Clock
 from arbitrage.models import InvalidationReason, OrderBook
 from arbitrage.orderbook.store import BookStore
 
 # Exchange event time -> local receive time. Includes network transit, exchange-side
 # batching (e.g. 100 ms diff streams) and any clock offset between the two machines.
-_LATENCY_BUCKETS_S = (0.01, 0.025, 0.05, 0.1, 0.2, 0.3, 0.4, 0.5, 0.75, 1.0, 1.5, 2.0, 3.0, 5.0)
+# Fine enough between 20 and 300 ms (typical exchange-to-VPS latencies) for percentiles.
+_LATENCY_BUCKETS_S = (
+    0.01, 0.02, 0.03, 0.04, 0.05, 0.06, 0.07, 0.08, 0.09, 0.1, 0.12, 0.14, 0.16, 0.18, 0.2,
+    0.22, 0.24, 0.26, 0.28, 0.3, 0.35, 0.4, 0.5, 0.75, 1.0, 1.5, 2.0, 3.0, 5.0,
+)  # fmt: skip
+# Time between two consecutive updates of the same book: shows how often a book stays
+# unchanged beyond ``detection.max_book_age_ms`` (usable only while its connection is
+# alive) and how close it gets to ``connectors.book_silence_timeout_s``.
+_UPDATE_INTERVAL_BUCKETS_S = (
+    0.02, 0.05, 0.1, 0.2, 0.5, 1.0, 1.5, 2.0, 3.0, 5.0, 10.0, 30.0, 60.0, 90.0,
+)  # fmt: skip
 
 
 class Metrics:
@@ -31,6 +41,13 @@ class Metrics:
         )
         self.book_updates = Counter(
             "arb_book_updates", "Order book updates applied.", ["exchange", "symbol"], registry=r
+        )
+        self.book_update_interval = Histogram(
+            "arb_book_update_interval_seconds",
+            "Local time between two consecutive updates of the same book.",
+            ["exchange", "symbol"],
+            buckets=_UPDATE_INTERVAL_BUCKETS_S,
+            registry=r,
         )
         self.exchange_latency = Histogram(
             "arb_exchange_latency_seconds",
@@ -72,8 +89,13 @@ class Metrics:
             child = self._ws_children[exchange] = self.ws_messages.labels(exchange=exchange)
         child.inc()
 
-    def observe_book(self, book: OrderBook) -> None:
+    def observe_book(self, book: OrderBook, previous: OrderBook | None = None) -> None:
         self.book_updates.labels(exchange=book.exchange, symbol=book.symbol).inc()
+        if previous is not None:
+            interval_s = (book.received_mono_ns - previous.received_mono_ns) / NS_PER_S
+            self.book_update_interval.labels(exchange=book.exchange, symbol=book.symbol).observe(
+                max(interval_s, 0.0)
+            )
         latency_ms = book.exchange_latency_ms
         if latency_ms is None:
             return
@@ -86,8 +108,8 @@ class Metrics:
         if reason not in (InvalidationReason.STOPPED, InvalidationReason.UNAVAILABLE):
             self.book_resyncs.labels(exchange=exchange, symbol=symbol, reason=reason.value).inc()
 
-    def register_book_state(self, store: BookStore, clock: Clock, max_age_ms: float) -> None:
-        self.registry.register(_BookStateCollector(store, clock, max_age_ms))
+    def register_book_state(self, store: BookStore, clock: Clock) -> None:
+        self.registry.register(_BookStateCollector(store, clock))
 
     def render(self) -> bytes:
         return generate_latest(self.registry)
@@ -96,10 +118,9 @@ class Metrics:
 class _BookStateCollector(Collector):
     """Book age and validity, computed at scrape time (they change continuously)."""
 
-    def __init__(self, store: BookStore, clock: Clock, max_age_ms: float) -> None:
+    def __init__(self, store: BookStore, clock: Clock) -> None:
         self._store = store
         self._clock = clock
-        self._max_age_ms = max_age_ms
 
     def collect(self) -> Iterator[Metric]:
         labels = ["exchange", "symbol"]
@@ -107,13 +128,15 @@ class _BookStateCollector(Collector):
             "arb_book_age_seconds", "Time since the last book update was received.", labels=labels
         )
         valid = GaugeMetricFamily(
-            "arb_book_valid", "1 if the book is usable for detection (live, fresh).", labels=labels
+            "arb_book_valid",
+            "1 if the book is usable for detection (live, not crossed, fresh).",
+            labels=labels,
         )
         now = self._clock.monotonic_ns()
         for entry in self._store:
             key = [entry.exchange, entry.symbol]
             if entry.book is not None:
                 age.add_metric(key, (now - entry.book.received_mono_ns) / NS_PER_MS / 1000)
-            valid.add_metric(key, 1.0 if entry.is_valid(now, self._max_age_ms) else 0.0)
+            valid.add_metric(key, 1.0 if self._store.is_valid(entry, now) else 0.0)
         yield age
         yield valid

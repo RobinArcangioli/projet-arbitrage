@@ -4,7 +4,7 @@ from decimal import Decimal
 
 import pytest
 
-from arbitrage.connectors.ccxt_connector import MalformedBookError, book_from_ccxt, to_decimal
+from arbitrage.connectors.convert import MalformedBookError, book_from_ccxt, to_decimal
 from tests.helpers import ccxt_book
 
 

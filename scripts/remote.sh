@@ -138,11 +138,19 @@ cmd_health() {
 
 # /health read from inside the container: works even when its network is cut.
 health_inside() {
-    compose "exec -T engine python -m arbitrage.healthcheck --print" | python3 -m json.tool
+    compose "exec -T engine python -m arbitrage.healthcheck --print"
+}
+
+health_summary() {
+    python3 "$ROOT/scripts/health_summary.py"
 }
 
 cmd_metrics() {
     remote "curl -fsS -m 5 http://127.0.0.1:$ENGINE_PORT/metrics" | grep -E '^arb_' | grep -v '_created'
+}
+
+cmd_report() {
+    remote "curl -fsS -m 5 http://127.0.0.1:$ENGINE_PORT/metrics" | python3 "$ROOT/scripts/market_report.py"
 }
 
 cmd_netcut() {
@@ -160,12 +168,12 @@ cmd_netcut() {
     remote "$REMOTE_SUDO docker network disconnect $NETWORK $container"
     sleep "$seconds"
     info "Health at the end of the outage (read inside the container)"
-    health_inside | head -8 || true
+    health_inside | health_summary || true
     restore
     trap - EXIT
     info "Waiting 45s for reconnection"
     sleep 45
-    cmd_health | head -5
+    remote "curl -sS -m 5 http://127.0.0.1:$ENGINE_PORT/health" | health_summary
 }
 
 cmd_status() { compose ps; }
@@ -176,7 +184,7 @@ cmd_ssh() { remote_tty "exec bash -l"; }
 
 usage() {
     sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'
-    echo "Commands: check sync env-init env-edit deploy test test-live health metrics"
+    echo "Commands: check sync env-init env-edit deploy test test-live health metrics report"
     echo "          netcut [seconds] status logs down restart ssh"
 }
 
@@ -192,6 +200,7 @@ case "$command" in
     test-live) cmd_test_live "$@" ;;
     health) cmd_health ;;
     metrics) cmd_metrics ;;
+    report) cmd_report ;;
     netcut) cmd_netcut "$@" ;;
     status) cmd_status ;;
     logs) cmd_logs ;;

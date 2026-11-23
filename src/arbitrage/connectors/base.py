@@ -12,10 +12,20 @@ from abc import ABC, abstractmethod
 from collections.abc import Sequence
 from typing import Protocol
 
-from arbitrage.models import ConnectorEvent, ConnectorHealth, InvalidationReason, OrderBookUpdate
+from arbitrage.models import (
+    ConnectorEvent,
+    ConnectorHealth,
+    InvalidationReason,
+    MarketSpec,
+    OrderBookUpdate,
+)
 
 
 class MarketDataSink(Protocol):
+    def on_markets(self, exchange: str, specs: Sequence[MarketSpec]) -> None:
+        """Markets discovered at the start of a session (only those that will be watched)."""
+        ...
+
     def on_book_update(self, update: OrderBookUpdate) -> None:
         """A book changed; ``update.book`` is the full top-N state after the change."""
         ...
@@ -30,8 +40,15 @@ class MarketDataSink(Protocol):
         """Connection lifecycle event (connected, disconnected, resync, ...)."""
         ...
 
-    def on_raw_message(self, exchange: str, message: object) -> None:
-        """Every decoded WebSocket frame, before parsing (metrics, recording)."""
+    def on_raw_message(
+        self, exchange: str, message: object, connections_alive_mono_ns: int
+    ) -> None:
+        """Every decoded WebSocket frame, before parsing (metrics, recording).
+
+        ``connections_alive_mono_ns``: every connection of the current session delivered a
+        frame at or after this monotonic time. It shows that the streams are alive even
+        when a book does not change.
+        """
         ...
 
 

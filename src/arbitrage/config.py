@@ -94,7 +94,13 @@ class ConnectorSection(_Section):
     """Market-data connection behaviour shared by all connectors."""
 
     initial_sync_timeout_s: float = Field(default=30, gt=0)
-    silence_timeout_s: float = Field(default=10, gt=0)
+    # No message at all (data, heartbeat, pong) from an exchange for this long -> reconnect.
+    # Must exceed the quietest keep-alive cadence: Bitfinex heartbeats every 15 s, ccxt
+    # pings Bybit every 18 s.
+    silence_timeout_s: float = Field(default=20, gt=0)
+    # No update of one book for this long while the exchange is otherwise alive -> reconnect.
+    # OKX confirms an unchanged book with an empty update about every 60 s.
+    book_silence_timeout_s: float = Field(default=90, gt=0)
     reconnect_initial_delay_s: float = Field(default=1, gt=0)
     reconnect_max_delay_s: float = Field(default=60, gt=0)
     healthy_session_s: float = Field(default=60, gt=0)
@@ -105,6 +111,8 @@ class ConnectorSection(_Section):
     def _delays_consistent(self) -> Self:
         if self.reconnect_initial_delay_s > self.reconnect_max_delay_s:
             raise ValueError("reconnect_initial_delay_s must be <= reconnect_max_delay_s")
+        if self.book_silence_timeout_s < self.silence_timeout_s:
+            raise ValueError("book_silence_timeout_s must be >= silence_timeout_s")
         return self
 
 
@@ -184,6 +192,15 @@ class AppConfig(_Section):
     def _at_least_one_exchange(self) -> Self:
         if not self.enabled_exchanges:
             raise ValueError("at least one exchange must be enabled")
+        return self
+
+    @model_validator(mode="after")
+    def _freshness_consistent(self) -> Self:
+        # A quiet book stays usable up to book_silence_timeout_s (docs/DECISIONS.md D11).
+        if self.detection.max_book_age_ms > self.connectors.book_silence_timeout_s * 1000:
+            raise ValueError(
+                "detection.max_book_age_ms must not exceed connectors.book_silence_timeout_s"
+            )
         return self
 
     @property

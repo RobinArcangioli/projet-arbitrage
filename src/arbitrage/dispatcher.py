@@ -6,12 +6,16 @@ connector events are also queued for persistence and system alerts.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
+
 from arbitrage.logs import get_logger
+from arbitrage.market_registry import MarketRegistry
 from arbitrage.metrics import Metrics
 from arbitrage.models import (
     ConnectorEvent,
     ConnectorEventKind,
     InvalidationReason,
+    MarketSpec,
     OrderBookUpdate,
 )
 from arbitrage.orderbook.store import BookStore
@@ -22,14 +26,34 @@ _log = get_logger(__name__)
 class MarketDataDispatcher:
     """Implements ``MarketDataSink``; every method is synchronous and non-blocking."""
 
-    def __init__(self, store: BookStore, metrics: Metrics) -> None:
+    def __init__(
+        self, store: BookStore, metrics: Metrics, markets: MarketRegistry | None = None
+    ) -> None:
         self._store = store
         self._metrics = metrics
+        self._markets = markets if markets is not None else MarketRegistry()
+
+    def on_markets(self, exchange: str, specs: Sequence[MarketSpec]) -> None:
+        for spec in self._markets.update(specs):  # logged when new or changed only
+            _log.info(
+                "market_discovered",
+                exchange=exchange,
+                symbol=spec.symbol,
+                market_id=spec.market_id,
+                precision_mode=spec.precision_mode.value,
+                price_precision=_text(spec.price_precision),
+                amount_precision=_text(spec.amount_precision),
+                min_amount=_text(spec.min_amount),
+                min_cost_usdt=_text(spec.min_cost_usdt),
+            )
 
     def on_book_update(self, update: OrderBookUpdate) -> None:
         book = update.book
+        entry = self._store.get(book.exchange, book.symbol)
+        # The interval is only meaningful within one synchronisation of the book.
+        previous = entry.book if entry is not None and not update.first_after_sync else None
         self._store.apply(book)
-        self._metrics.observe_book(book)
+        self._metrics.observe_book(book, previous)
         if update.first_after_sync:
             _log.info(
                 "book_synced",
@@ -68,5 +92,12 @@ class MarketDataDispatcher:
         else:
             _log.error("symbol_unavailable", **fields)
 
-    def on_raw_message(self, exchange: str, message: object) -> None:
+    def on_raw_message(
+        self, exchange: str, message: object, connections_alive_mono_ns: int
+    ) -> None:
+        self._store.mark_alive(exchange, connections_alive_mono_ns)
         self._metrics.observe_raw_message(exchange)
+
+
+def _text(value: object) -> str | None:
+    return None if value is None else str(value)

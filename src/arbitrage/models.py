@@ -71,13 +71,39 @@ class OrderBookUpdate:
     first_after_sync: bool  # first update after a (re)connection or resynchronisation
 
 
+class PrecisionMode(StrEnum):
+    """How an exchange expresses price and amount precision (ccxt ``precisionMode``)."""
+
+    TICK_SIZE = "tick_size"  # precision is the smallest increment, e.g. 0.01
+    SIGNIFICANT_DIGITS = "significant_digits"  # precision is a number of significant digits
+    DECIMAL_PLACES = "decimal_places"  # precision is a number of decimal places
+
+
+@dataclass(frozen=True, slots=True)
+class MarketSpec:
+    """Trading constraints of one market, discovered over REST at connection time.
+
+    Amounts are in units of the base asset; costs are in USDT (the quote currency).
+    ``None`` means the exchange does not publish that constraint.
+    """
+
+    exchange: str
+    symbol: str  # unified symbol, e.g. "BTC/USDT"
+    market_id: str  # exchange-native id, e.g. "BTCUSDT", "BTC-USDT", "tBTCUST"
+    precision_mode: PrecisionMode
+    price_precision: Decimal | None
+    amount_precision: Decimal | None
+    min_amount: Decimal | None
+    min_cost_usdt: Decimal | None
+
+
 class InvalidationReason(StrEnum):
     """Why a book was excluded from calculations."""
 
     DISCONNECTED = "disconnected"
     SEQUENCE_GAP = "sequence_gap"  # sequence gap or checksum mismatch detected
     CROSSED_BOOK = "crossed_book"
-    STALE_STREAM = "stale_stream"  # no update received within the silence timeout
+    STALE_STREAM = "stale_stream"  # no message / no book update within a silence timeout
     MALFORMED = "malformed"
     UNAVAILABLE = "unavailable"  # market not listed / not active on the exchange
     STOPPED = "stopped"

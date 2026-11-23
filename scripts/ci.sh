@@ -5,7 +5,7 @@
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
-echo "==> ruff check" && uv run --frozen ruff check src tests
-echo "==> ruff format --check" && uv run --frozen ruff format --check src tests
+echo "==> ruff check" && uv run --frozen ruff check src tests scripts
+echo "==> ruff format --check" && uv run --frozen ruff format --check src tests scripts
 echo "==> mypy" && uv run --frozen mypy
 echo "==> pytest" && uv run --frozen pytest "$@"

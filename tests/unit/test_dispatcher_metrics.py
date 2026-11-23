@@ -1,25 +1,30 @@
 from __future__ import annotations
 
+from decimal import Decimal
+
 from arbitrage.clock import ManualClock
 from arbitrage.dispatcher import MarketDataDispatcher
+from arbitrage.market_registry import MarketRegistry
 from arbitrage.metrics import Metrics
 from arbitrage.models import (
     ConnectorEvent,
     ConnectorEventKind,
     InvalidationReason,
+    MarketSpec,
     OrderBookUpdate,
+    PrecisionMode,
 )
 from arbitrage.orderbook.store import BookStatus, BookStore
-from tests.helpers import make_book
+from tests.helpers import TEST_FRESHNESS, make_book
 
 MS = 1_000_000
 
 
 def _setup() -> tuple[ManualClock, BookStore, Metrics, MarketDataDispatcher]:
     clock = ManualClock(start_monotonic_ns=1_000 * MS, start_time_ns=1_700_000_000_000 * MS)
-    store = BookStore(clock)
+    store = BookStore(clock, TEST_FRESHNESS)
     metrics = Metrics()
-    metrics.register_book_state(store, clock, max_age_ms=1500)
+    metrics.register_book_state(store, clock)
     return clock, store, metrics, MarketDataDispatcher(store, metrics)
 
 
@@ -96,11 +101,13 @@ def test_connector_events_drive_connected_gauge_and_reconnects() -> None:
     event(ConnectorEventKind.SYMBOL_UNAVAILABLE, InvalidationReason.UNAVAILABLE)
 
 
-def test_raw_messages_are_counted() -> None:
-    _, _, metrics, dispatcher = _setup()
+def test_raw_messages_are_counted_and_mark_the_exchange_alive() -> None:
+    clock, store, metrics, dispatcher = _setup()
     for _ in range(3):
-        dispatcher.on_raw_message("binance", {})
+        dispatcher.on_raw_message("binance", {}, clock.monotonic_ns() - 5 * MS)
     assert _value(metrics, "arb_ws_messages_total", exchange="binance") == 3
+    assert store.connections_alive_mono_ns("binance") == clock.monotonic_ns() - 5 * MS
+    assert store.connections_alive_mono_ns("okx") is None
 
 
 def test_render_exposes_prometheus_text() -> None:
@@ -108,3 +115,41 @@ def test_render_exposes_prometheus_text() -> None:
     text = metrics.render().decode()
     assert 'arb_build_info{mode="alert_only",revision="unknown",version="0.1.0"} 1.0' in text
     assert "# TYPE arb_exchange_latency_seconds histogram" in text
+
+
+def test_update_interval_is_observed_within_one_sync_only() -> None:
+    clock, _, metrics, dispatcher = _setup()
+
+    def update(first: bool) -> None:
+        book = make_book([("100", "1")], [("101", "1")], received_mono_ns=clock.monotonic_ns())
+        dispatcher.on_book_update(OrderBookUpdate(book=book, first_after_sync=first))
+
+    lbl = {"exchange": "binance", "symbol": "BTC/USDT"}
+    update(first=True)
+    clock.advance_ms(250)
+    update(first=False)
+    clock.advance_ms(4000)
+    update(first=True)  # a resynchronisation: not an interval of the same book
+    assert _value(metrics, "arb_book_update_interval_seconds_count", **lbl) == 1
+    assert _value(metrics, "arb_book_update_interval_seconds_sum", **lbl) == 0.25
+
+
+def test_markets_are_registered() -> None:
+    clock = ManualClock()
+    store = BookStore(clock, TEST_FRESHNESS)
+    registry = MarketRegistry()
+    dispatcher = MarketDataDispatcher(store, Metrics(), registry)
+    spec = MarketSpec(
+        exchange="bitfinex",
+        symbol="BTC/USDT",
+        market_id="tBTCUST",
+        precision_mode=PrecisionMode.SIGNIFICANT_DIGITS,
+        price_precision=Decimal(5),
+        amount_precision=Decimal(8),
+        min_amount=Decimal("0.00004"),
+        min_cost_usdt=None,
+    )
+    dispatcher.on_markets("bitfinex", [spec])
+    dispatcher.on_markets("bitfinex", [spec])  # unchanged at the next session: kept as is
+    assert registry.get("bitfinex", "BTC/USDT") == spec
+    assert len(registry) == 1

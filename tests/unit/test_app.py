@@ -10,11 +10,12 @@ import pytest
 
 from arbitrage import __main__ as entrypoint
 from arbitrage.app import Application
-from arbitrage.clock import Clock
-from arbitrage.config import AppConfig, ConfigError, Secrets, Settings
+from arbitrage.clock import Clock, SystemClock
+from arbitrage.config import AppConfig, ConfigError, ExchangeId, Secrets, Settings
+from arbitrage.connectors import factory as factory_module
 from arbitrage.connectors.base import MarketDataConnector, MarketDataSink
 from arbitrage.connectors.factory import build_connectors
-from tests.helpers import config_dict, make_config, write_yaml
+from tests.helpers import RecordingSink, config_dict, make_config, write_yaml
 from tests.unit.test_health import StaticConnector
 
 
@@ -71,10 +72,18 @@ async def test_application_lifecycle() -> None:
     assert created[0].stopped
 
 
-def test_enabled_exchange_without_connector_is_rejected() -> None:
+def test_enabled_exchange_without_connector_is_rejected(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(factory_module, "PROFILES", {})
     config = make_config(exchanges={"okx": {"enabled": True}})
-    with pytest.raises(ConfigError, match="'okx' is enabled but has no connector yet"):
+    with pytest.raises(ConfigError, match="'binance' is enabled but has no connector yet"):
         build_connectors(config, sink=None, clock=None)  # type: ignore[arg-type]
+
+
+def test_every_enabled_exchange_gets_a_connector() -> None:
+    config = make_config(exchanges={e.value: {"enabled": True} for e in ExchangeId})
+    connectors = build_connectors(config, sink=RecordingSink(), clock=SystemClock())
+    assert [c.exchange for c in connectors] == [e.value for e in ExchangeId]
+    assert all(c.symbols == ("BTC/USDT", "ETH/USDT", "SOL/USDT") for c in connectors)
 
 
 def test_main_exits_with_code_2_on_invalid_config(

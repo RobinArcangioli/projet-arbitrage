@@ -30,10 +30,13 @@ def build_connectors(
                     profile.ccxt_id,
                     profile.ccxt_options,
                     rest_timeout_s=config.connectors.rest_timeout_s,
+                    mixins=profile.ccxt_mixins,
                 ),
                 sink=sink,
                 clock=clock,
                 watch_limit=profile.watch_limit,
+                gap_recovery=profile.gap_recovery,
+                guard=profile.guard,
             )
         )
     return connectors

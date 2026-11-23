@@ -44,11 +44,14 @@ done in `Decimal`; floats are never used in financial calculations. A native con
 ## D4 — Recovery model of the ccxt connectors
 
 - A sequence gap or checksum error on one book (`ccxt.InvalidNonce` /
-  `ccxt.ChecksumError`) invalidates that book only; ccxt drops it and the next
-  `watch_order_book` call re-subscribes with a fresh REST snapshot. More than
-  `max_resyncs_per_minute` gaps on a book escalate to a session restart.
-- Any connection-level problem (network error, silent stream, crossed or malformed book,
-  market loading failure) restarts the whole exchange *session*: every book of the
+  `ccxt.ChecksumError`) on Binance or OKX invalidates that book only: ccxt drops it and
+  the next `watch_order_book` call takes a fresh snapshot (Binance) or unsubscribes and
+  re-subscribes the channel (OKX). More than `max_resyncs_per_minute` gaps on a book
+  escalate to a session restart. On the other exchanges ccxt's re-subscription is not
+  reliable (Bitfinex keeps the channel open server-side), so a gap restarts the session
+  (`GapRecovery` in `connectors/exchanges.py`); see D8.
+- Any connection-level problem (network error, silent exchange or book (D9), crossed or
+  malformed book, market loading failure) restarts the whole exchange *session*: every book of the
   exchange is invalidated before anything else, the ccxt instance is closed, and a new one
   is created after an exponential backoff with equal jitter (delay in
   `[base/2, base]`, `base` doubling from `reconnect_initial_delay_s` up to
@@ -94,3 +97,90 @@ code and drives the server over SSH; it runs no container and occupies no port.
 - Latency from the server to Binance (exchange event time to local receipt), measured on
   2026-11-23: p50 ≈ 115 ms, p95 ≈ 240 ms, against p50 ≈ 490 ms from the development
   machine. The server is the reference for latency figures.
+
+## D8 — Order book integrity per exchange
+
+What each exchange documents, and what is checked (sources in
+`src/arbitrage/connectors/exchanges.py`, checked 2026-11-23):
+
+- **Binance**: `U == previous u + 1`, checked by ccxt.
+- **OKX**: `prevSeqId == previous seqId`, checked by ccxt. The `checksum` field is
+  deprecated by OKX ("fixed to 0 and must no longer be used"); it is not checked.
+- **Bitfinex**: CRC32 checksum of the top 25 levels after every change, enabled and
+  checked by ccxt (`conf` flag 131072).
+- **MEXC**: "fromVersion = previous toVersion + 1", which ccxt does not check: a
+  `SequenceGuard` checks it on every raw frame, before ccxt applies it. ccxt also aligns
+  the REST snapshot wrongly (it drops an aggregated push that straddles the snapshot
+  version) and requests only 100 levels; `MexcSpotFixes` follows the documented procedure
+  instead (5000-level snapshot, step 5/6 alignment, version = `toVersion`).
+- **Bybit** and **Phemex** publish no continuity rule (`u` is only "Update ID",
+  `sequence` only "Latest message sequence"); inventing one would be guessing. Their
+  books rely on TCP ordering, on snapshots (Bybit re-sends one "if there is a problem on
+  Bybit's end"; Phemex every 60 s "for client self-verification"), and on the
+  connector's crossed-book and silence checks.
+
+A guard runs inside ccxt's frame handler: on a gap it invalidates the book immediately,
+before ccxt applies the frame, then the session is restarted (fresh snapshots).
+
+## D9 — Silence detection on two levels
+
+Books of a quiet market can legitimately stay unchanged for several seconds (OKX
+confirms an unchanged book only about every 60 s), while the exchange keeps sending
+other frames (other books, heartbeats, pongs). Two timeouts are therefore used:
+
+- `silence_timeout_s` (20 s): no frame at all from the exchange → session restart. It
+  exceeds the slowest keep-alive cadence (Bitfinex heartbeats every 15 s; ccxt pings
+  Bybit every 18 s).
+- `book_silence_timeout_s` (90 s): no update of one book while the exchange is alive →
+  session restart.
+
+Neither timeout decides whether a book may be used: that is the freshness rule (D11).
+The `arb_book_update_interval_seconds` histogram (`make vps-report`) shows how often each
+book stays unchanged beyond `max_book_age_ms` on a quiet market.
+
+## D10 — Market discovery
+
+At every session start the markets are loaded over REST (ccxt `load_markets`, spot only
+where ccxt allows the filter) and each configured symbol must resolve to an active spot
+market whose base and quote match exactly; otherwise the symbol is skipped and reported
+(`symbol_unavailable`). The constraints published by the exchange are kept per market
+(`MarketSpec`: precision mode, price and amount precision, minimum amount, minimum cost in
+USDT) for the detection engine (milestone 3). Bitfinex expresses price precision in
+significant digits (5), the other exchanges as tick sizes.
+
+MEXC's market loading in ccxt also queries the futures API (contract.mexc.com); it is
+restricted to spot so that a futures API failure cannot block spot books.
+
+## D11 — Book freshness judged by connection liveness (2026-11-23)
+
+Spec §3.4 requires both books of an opportunity to be fresh: age < `max_book_age_ms`
+(1500 ms), measured on local receive time. The rule exists to exclude books whose
+connection died silently, since their last prices may no longer be true.
+
+Measured on the VPS (milestone 2), exchanges push a book only when its top levels change,
+and some books are quiet. Phemex ETH/USDT and SOL/USDT stayed unchanged for more than
+1.5 s in 14 % and 34 % of intervals (up to several seconds) while the same connection
+carried Phemex BTC/USDT updates every ~50 ms. Age alone treats these correct, quiet books
+as stale, which drops opportunities and makes `/health` flap between `ok` and `degraded`.
+
+Decision (user's choice): a book is fresh when it is `LIVE`, not crossed, and either
+
+- `updated`: it changed within `max_book_age_ms`; or
+- `quiet`: every WebSocket connection of its exchange (current session) delivered a frame
+  (data, heartbeat, pong) within `max_book_age_ms`, and the book is younger than
+  `connectors.book_silence_timeout_s` (90 s).
+
+Otherwise it is `stale` and excluded. The rule is implemented once in
+`orderbook/store.py` (`BookStore.freshness` / `is_valid`) and used by `/health`, the
+`arb_book_valid` metric and, from milestone 3, the detection engine.
+
+- Liveness is tracked per connection (URL of the ccxt client). ccxt gives each binance
+  subscription its own connection (`stream()` in `ccxt/pro/binance.py`), so the exchange
+  is considered alive only since the oldest last frame among its connections: one silent
+  connection removes the `quiet` allowance for the whole exchange.
+- A dead connection still excludes its books within `max_book_age_ms`, as before.
+- Remaining risk: a single subscription stopped by the exchange while the connection keeps
+  carrying others would be noticed only after `book_silence_timeout_s` (session restart).
+  Phemex republishes every book at least every 60 s (snapshot) and OKX about every 60 s
+  (empty update), which keeps that limit meaningful.
+- `/health` shows each book's `freshness`.

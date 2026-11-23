@@ -10,6 +10,9 @@ dependencies = [
     "ccxt==4.5.93",
     "orjson>=3.13.0",
     "prometheus-client>=0.26.0",
+    # MEXC spot streams are Protocol Buffers; ccxt decodes them with the protobuf runtime and
+    # asks for exactly this version (ccxt/async_support/base/exchange.py, decode_proto_msg).
+    "protobuf==5.29.5",
     "pydantic>=2.14.4",
     "pydantic-settings>=2.16.3",
     "pyyaml>=6.0.4",
