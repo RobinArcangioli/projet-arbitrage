@@ -153,3 +153,22 @@ def test_markets_are_registered() -> None:
     dispatcher.on_markets("bitfinex", [spec])  # unchanged at the next session: kept as is
     assert registry.get("bitfinex", "BTC/USDT") == spec
     assert len(registry) == 1
+
+
+def test_listener_sees_the_store_already_updated() -> None:
+    clock, store, metrics, _ = _setup()
+    seen: list[tuple[str, str, BookStatus | None]] = []
+
+    class Listener:
+        def on_book_changed(self, exchange: str, symbol: str) -> None:
+            entry = store.get(exchange, symbol)
+            seen.append((exchange, symbol, None if entry is None else entry.status))
+
+    dispatcher = MarketDataDispatcher(store, metrics, listener=Listener())
+    book = make_book([("100", "1")], [("101", "1")], received_mono_ns=clock.monotonic_ns())
+    dispatcher.on_book_update(OrderBookUpdate(book=book, first_after_sync=True))
+    dispatcher.on_book_invalidated("binance", "BTC/USDT", InvalidationReason.SEQUENCE_GAP, None)
+    assert seen == [
+        ("binance", "BTC/USDT", BookStatus.LIVE),
+        ("binance", "BTC/USDT", BookStatus.SYNCING),
+    ]

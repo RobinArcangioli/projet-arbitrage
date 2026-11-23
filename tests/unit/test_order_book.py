@@ -60,10 +60,11 @@ def test_store_lifecycle() -> None:
     assert _status(entry) is BookStatus.LIVE
     assert store.is_valid(entry, clock.monotonic_ns())
 
-    clock.advance_ms(1500)
-    assert store.is_valid(entry, clock.monotonic_ns())  # boundary: age == max is ok
+    clock.advance_ms(1499)
+    assert store.is_valid(entry, clock.monotonic_ns())
     clock.advance_ms(1)
-    assert not store.is_valid(entry, clock.monotonic_ns())  # stale: no sign of life
+    # Stale (spec 3.4: age < max_book_age_ms) and no sign of life.
+    assert not store.is_valid(entry, clock.monotonic_ns())
 
     store.invalidate("binance", "BTC/USDT", InvalidationReason.SEQUENCE_GAP)
     assert _status(entry) is BookStatus.SYNCING
@@ -102,7 +103,7 @@ def test_quiet_book_stays_valid_while_every_connection_is_alive() -> None:
     assert check() == (Freshness.STALE, False)
     store.mark_alive("binance", clock.monotonic_ns() - 1600 * MS)  # one connection too quiet
     assert check() == (Freshness.STALE, False)
-    store.mark_alive("binance", clock.monotonic_ns() - 1500 * MS)
+    store.mark_alive("binance", clock.monotonic_ns() - 1499 * MS)
     assert check() == (Freshness.QUIET, True)
     clock.advance_ms(1)  # no frame since: the connections may be dead
     assert check() == (Freshness.STALE, False)

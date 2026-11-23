@@ -184,3 +184,55 @@ Otherwise it is `stale` and excluded. The rule is implemented once in
   Phemex republishes every book at least every 60 s (snapshot) and OKX about every 60 s
   (empty update), which keeps that limit meaningful.
 - `/health` shows each book's `freshness`.
+
+## D12 — Detection engine conventions (2026-11-23)
+
+*Refines specification §3.2–3.5 and §6.3–6.4 where they leave a choice.*
+
+- **Reference amount.** `Q` is the amount that `reference_trade_size_usdt` (before fees)
+  buys on the asks of the buy exchange, rounded down to an amount valid on both markets
+  (amount step of each; Bitfinex amounts have 8 decimal places, see
+  https://docs.bitfinex.com/docs/introduction#amount-precision). The same `Q` is sold on
+  the bids of the other exchange. A pair is not evaluable (so below the threshold) when a
+  side lacks the depth for `Q` or a market minimum (amount or cost) is not met.
+- **Formulas** are those of §3.2 with a conversion rate of 1 and no conversion cost (D1).
+  The gross spread is `(sell VWAP − buy VWAP) / buy VWAP` in bps; fees and rebalancing are
+  also reported in bps of the buy cost.
+- **Maximum profitable size** (§3.3): the asks of A and bids of B are walked together
+  while `bid × (1 − fee_B) > ask × (1 + fee_A) × (1 + rebalancing_cost_bps / 10 000)`.
+  Rebalancing is part of the marginal cost so that every unit added keeps a positive net
+  profit as defined in §3.2. The walk stops at `max_trade_size_usdt` of buy notional, is
+  rounded down to valid amounts and is dropped if below a minimum. The result carries its
+  full economics and what limited it (`profitability`, `max_trade_size`, `book_depth`).
+- **Above the threshold** means: both books valid (D11, not crossed, `LIVE`),
+  `net_bps >= min_net_profit_bps` **and** `net_profit_usdt >= min_net_profit_usdt`, both
+  bounds inclusive. A book is fresh while its age is strictly below `max_book_age_ms`
+  (§3.4), or quiet as described in D11.
+- **Time.** An evaluation changes only when one of its books changes or becomes invalid,
+  so a value holds until the next evaluation:
+  - start: the instant of the first evaluation above the threshold;
+  - end ("last instant above"): the instant of the evaluation that went below, or of the
+    engine tick that found a book stale without any update (ticks run every 50 ms);
+  - dips shorter than `close_grace_ms` are merged into the same opportunity;
+  - peak: the highest `net_bps` (the first one on a tie), with its instant;
+  - the opportunity is opened (alert 1, milestone 4) once it has lasted
+    `min_persistence_ms`. This is checked at every evaluation and at every tick, using the
+    recorded instants, so a late tick changes neither the range nor the duration;
+  - an opportunity shorter than `min_persistence_ms` emits no event (neither alert nor
+    record). It only increments `arb_opportunities_total{outcome="too_short"}`.
+- **Event driven.** A book change re-evaluates only the pairs that involve that book:
+  10 ordered pairs with six exchanges, out of 90.
+- **Never raises.** The engine runs inside the connectors' callbacks. A failure is logged
+  (`engine_evaluation_failed`), counted (`arb_engine_errors_total`), and the pair is
+  treated as not evaluable.
+- **Shutdown.** On stop, the opportunities in progress are closed with reason `shutdown`
+  before the connectors stop, while the books are still valid. Their end is the stop
+  instant, or the start of the dip in progress. A pending opportunity is discarded.
+- **Performance** (§6.4, target below 1 ms per update on average) is measured on every
+  update (`arb_engine_update_seconds`). `make bench` / `make vps-bench` replay synthetic
+  20-level books on 6 exchanges × 3 symbols.
+- **Fees** (§6.3). `config/fees.yaml` holds the lowest-tier taker and maker rates, with
+  source URL and verification date. `to_verify: true` marks the rates that could only be
+  read from the exchange's public API rather than its fee schedule page (Phemex, MEXC).
+  The taker rate applies to both legs. `FeeProvider` is the interface that phase 2 will
+  implement with the account's own rates (authenticated API); it is not implemented.

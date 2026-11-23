@@ -11,6 +11,8 @@ from arbitrage.config import AppConfig, Settings
 from arbitrage.connectors.base import MarketDataConnector, MarketDataSink
 from arbitrage.connectors.factory import build_connectors
 from arbitrage.dispatcher import MarketDataDispatcher
+from arbitrage.engine.detector import DetectionEngine
+from arbitrage.engine.sink import LoggingSink, OpportunitySink
 from arbitrage.health import HealthReporter, HttpServer
 from arbitrage.logs import get_logger
 from arbitrage.market_registry import MarketRegistry
@@ -29,6 +31,7 @@ class Application:
         *,
         clock: Clock | None = None,
         connector_builder: ConnectorBuilder = build_connectors,
+        opportunity_sink: OpportunitySink | None = None,
     ) -> None:
         config = settings.config
         self.settings = settings
@@ -43,7 +46,20 @@ class Application:
         self.metrics = Metrics()
         self.metrics.register_book_state(self.store, self.clock)
         self.markets = MarketRegistry()
-        self.dispatcher = MarketDataDispatcher(self.store, self.metrics, self.markets)
+        self.engine = DetectionEngine(
+            store=self.store,
+            markets=self.markets,
+            fees=settings.fees,
+            settings=config.detection,
+            exchanges=[exchange.value for exchange in config.enabled_exchanges],
+            symbols=config.symbols,
+            clock=self.clock,
+            sink=opportunity_sink or LoggingSink(),
+            metrics=self.metrics,
+        )
+        self.dispatcher = MarketDataDispatcher(
+            self.store, self.metrics, self.markets, listener=self.engine
+        )
         self.connectors = connector_builder(config, self.dispatcher, self.clock)
         for connector in self.connectors:
             for symbol in connector.symbols:
@@ -73,7 +89,11 @@ class Application:
             exchanges=[c.exchange for c in self.connectors],
             symbols=config.symbols,
         )
+        unverified_fees = self.settings.fees.to_verify()
+        if unverified_fees:
+            _log.warning("fees_to_verify", entries=unverified_fees, file=config.fees_file)
         await self.http.start()
+        ticks = asyncio.create_task(self.engine.run(), name="engine-ticks")
         try:
             for connector in self.connectors:
                 await connector.start()
@@ -81,6 +101,10 @@ class Application:
             await stop.wait()
         finally:
             _log.info("service_stopping")
+            # Close the opportunities in progress first, while the books are still valid.
+            ticks.cancel()
+            await asyncio.gather(ticks, return_exceptions=True)
+            self.engine.shutdown()
             await asyncio.gather(*(c.stop() for c in self.connectors), return_exceptions=True)
             await self.http.stop()
             _log.info("service_stopped")

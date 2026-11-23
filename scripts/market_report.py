@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Summarise the engine's Prometheus metrics per exchange: latency, book update intervals,
-reconnections and resynchronisations.
+"""Summarise the engine's Prometheus metrics: latency, book update intervals,
+reconnections and resynchronisations per exchange; detection engine time per update, best
+current net spreads and opportunities per pair.
 
 Usage: curl -s http://127.0.0.1:8100/metrics | python3 scripts/market_report.py
        (or: make vps-report). Standard library only.
@@ -10,6 +11,7 @@ Percentiles are interpolated within histogram buckets, so they are approximate.
 
 from __future__ import annotations
 
+import math
 import re
 import sys
 from collections import defaultdict
@@ -81,6 +83,58 @@ def fmt_ms(seconds: float | None) -> str:
     return "-" if seconds is None else f"{seconds * 1000:.0f} ms"
 
 
+def fmt_us(seconds: float | None) -> str:
+    return "-" if seconds is None else f"{seconds * 1e6:.0f} us"
+
+
+def value(samples, name: str) -> float:
+    return sum(v for sample_name, _, v in samples if sample_name == name)
+
+
+def engine_report(samples) -> None:
+    buckets = histograms(samples, "arb_engine_update_seconds", ()).get((), [])
+    count = buckets[-1][1] if buckets else 0
+    mean = value(samples, "arb_engine_update_seconds_sum") / count if count else None
+    print("Detection engine: time to process one book update (approximate percentiles)")
+    print(
+        f"  updates {int(count)}  mean {fmt_us(mean)}  p50 {fmt_us(quantile(buckets, 0.5))}"
+        f"  p99 {fmt_us(quantile(buckets, 0.99))}"
+        f"  errors {int(value(samples, 'arb_engine_errors_total'))}"
+        f"  open opportunities {int(value(samples, 'arb_opportunities_open'))}"
+    )
+    print()
+    spreads = [
+        (v, labels)
+        for name, labels, v in samples
+        if name == "arb_net_spread_bps" and not math.isnan(v)
+    ]
+    unavailable = sum(1 for name, _, v in samples if name == "arb_net_spread_bps" and math.isnan(v))
+    print(
+        f"Best current net spreads at the reference size ({len(spreads)} pairs evaluable,"
+        f" {unavailable} not evaluable)"
+    )
+    print(f"  {'symbol':<10} {'buy on':<10} {'sell on':<10} {'net bps':>9}")
+    for v, labels in sorted(spreads, key=lambda item: -item[0])[:10]:
+        print(
+            f"  {labels['symbol']:<10} {labels['buy_exchange']:<10}"
+            f" {labels['sell_exchange']:<10} {v:>9.2f}"
+        )
+    print()
+    finished: dict[tuple[str, str, str], dict[str, float]] = defaultdict(dict)
+    for name, labels, v in samples:
+        if name == "arb_opportunities_total" and v:
+            key = (labels["symbol"], labels["buy_exchange"], labels["sell_exchange"])
+            finished[key][labels["outcome"]] = v
+    print("Finished opportunities: recorded, or too short (under min_persistence_ms)")
+    if not finished:
+        print("  none")
+    for (symbol, buy, sell), outcomes in sorted(finished.items()):
+        print(
+            f"  {symbol:<10} {buy:<10} {sell:<10} recorded {int(outcomes.get('recorded', 0)):>5}"
+            f"  too short {int(outcomes.get('too_short', 0)):>5}"
+        )
+
+
 def main() -> int:
     samples = parse(sys.stdin.read())
     if not samples:
@@ -125,6 +179,8 @@ def main() -> int:
             f"  {ex:<10} {symbol:<10} {fmt_ms(quantile(b, 0.5)):>8} {fmt_ms(quantile(b, 0.95)):>8}"
             f" {quiet:>6.1%} {longest_bucket(b):>7} {int(total):>9}"
         )
+    print()
+    engine_report(samples)
     return 0
 
 

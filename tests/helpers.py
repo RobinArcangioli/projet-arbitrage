@@ -6,12 +6,16 @@ import asyncio
 import copy
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
+from datetime import date
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
 import yaml
 
-from arbitrage.config import AppConfig, ConnectorSection
+from arbitrage.config import AppConfig, ConnectorSection, ExchangeId
+from arbitrage.engine.types import OpportunityClosed, OpportunityOpened
+from arbitrage.fees import ExchangeFees, FeeSchedule
 from arbitrage.models import (
     BookLevel,
     ConnectorEvent,
@@ -20,11 +24,13 @@ from arbitrage.models import (
     MarketSpec,
     OrderBook,
     OrderBookUpdate,
+    PrecisionMode,
 )
 from arbitrage.orderbook.store import FreshnessPolicy
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SHIPPED_CONFIG = REPO_ROOT / "config" / "config.yaml"
+SHIPPED_FEES = REPO_ROOT / "config" / "fees.yaml"
 
 BASE_CONFIG: dict[str, Any] = {
     "app": {"log_level": "INFO", "mode": "alert_only"},
@@ -64,6 +70,45 @@ def make_config(**overrides: Any) -> AppConfig:
 def write_yaml(path: Path, data: Any) -> Path:
     path.write_text(yaml.safe_dump(data), encoding="utf-8")
     return path
+
+
+def make_fees(default_taker: str = "0.001", **takers: str) -> FeeSchedule:
+    """A fee schedule covering every exchange: ``default_taker`` unless overridden."""
+    entries = {}
+    for exchange in ExchangeId:
+        taker = Decimal(takers.get(exchange.value, default_taker))
+        entries[exchange.value] = ExchangeFees(
+            taker=taker,
+            maker=taker,
+            source="https://example.invalid/fees",
+            verified=date(2026, 11, 23),
+        )
+    return FeeSchedule(entries)
+
+
+TEST_FEES = make_fees()
+
+
+def market_spec(
+    exchange: str = "binance",
+    symbol: str = "BTC/USDT",
+    *,
+    amount_step: str | None = "0.00001",
+    min_amount: str | None = None,
+    min_cost_usdt: str | None = None,
+    mode: PrecisionMode = PrecisionMode.TICK_SIZE,
+) -> MarketSpec:
+    """Market constraints; ``amount_step`` is read in ``mode`` (a step, or a digit count)."""
+    return MarketSpec(
+        exchange=exchange,
+        symbol=symbol,
+        market_id=symbol.replace("/", ""),
+        precision_mode=mode,
+        price_precision=Decimal("0.01"),
+        amount_precision=None if amount_step is None else Decimal(amount_step),
+        min_amount=None if min_amount is None else Decimal(min_amount),
+        min_cost_usdt=None if min_cost_usdt is None else Decimal(min_cost_usdt),
+    )
 
 
 # Freshness rule of the shipped configuration (max_book_age_ms, book_silence_timeout_s).
@@ -125,8 +170,6 @@ def make_book(
     received_utc_ns: int = 0,
     exchange_ts_ms: int | None = None,
 ) -> OrderBook:
-    from decimal import Decimal
-
     return OrderBook(
         exchange=exchange,
         symbol=symbol,
@@ -181,6 +224,20 @@ class RecordingSink:
 
     def invalidations_of(self, reason: InvalidationReason) -> list[Invalidation]:
         return [i for i in self.invalidations if i.reason is reason]
+
+
+@dataclass
+class OpportunityRecorder:
+    """OpportunitySink that records the events it receives."""
+
+    opened: list[OpportunityOpened] = field(default_factory=list)
+    closed: list[OpportunityClosed] = field(default_factory=list)
+
+    def on_opportunity_opened(self, event: OpportunityOpened) -> None:
+        self.opened.append(event)
+
+    def on_opportunity_closed(self, event: OpportunityClosed) -> None:
+        self.closed.append(event)
 
 
 async def wait_until(predicate: Callable[[], bool], within_s: float = 2.0) -> None:

@@ -191,6 +191,7 @@ def test_report_shows_market_constraints() -> None:
     assert market == {
         "id": "BTCUSDT",
         "precision_mode": "tick_size",
+        "amount_precision_mode": "tick_size",
         "price_precision": "0.01",
         "amount_precision": "0.00001",
         "min_amount": "0.00001",

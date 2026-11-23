@@ -28,6 +28,13 @@ _PRECISION_MODES = {
 }
 
 
+# Exchanges whose amounts follow another rule than their prices. Bitfinex prices have 5
+# significant digits but "The amount field allows up to 8 decimals"
+# (https://docs.bitfinex.com/docs/introduction#amount-precision); ccxt's
+# bitfinex.amount_to_precision likewise truncates amounts to DECIMAL_PLACES.
+_AMOUNT_PRECISION_MODES = {"bitfinex": PrecisionMode.DECIMAL_PLACES}
+
+
 class MarketMismatchError(ValueError):
     """The exchange market behind a unified symbol is not the one we expect."""
 
@@ -77,11 +84,13 @@ def market_spec_from_ccxt(
     if not isinstance(market_id, str) or not market_id:
         raise MarketMismatchError(f"{symbol} on {exchange} has no market id")
     precision = market.get("precision") or {}
+    mode = precision_mode(ccxt_precision_mode)
     return MarketSpec(
         exchange=exchange,
         symbol=symbol,
         market_id=market_id,
-        precision_mode=precision_mode(ccxt_precision_mode),
+        precision_mode=mode,
+        amount_precision_mode=_AMOUNT_PRECISION_MODES.get(exchange, mode),
         price_precision=_optional_decimal(precision.get("price")),
         amount_precision=_optional_decimal(precision.get("amount")),
         min_amount=_limit(market, "amount"),

@@ -132,6 +132,13 @@ cmd_test_live() {
     remote "$REMOTE_SUDO docker run --rm $TEST_IMAGE uv run --frozen pytest -m live $*"
 }
 
+cmd_bench() {
+    cmd_sync
+    remote "$REMOTE_SUDO docker build --quiet --target test -t $TEST_IMAGE . >/dev/null"
+    info "Measuring the detection engine time per book update on the server"
+    remote "$REMOTE_SUDO docker run --rm $TEST_IMAGE uv run --frozen python scripts/engine_benchmark.py $*"
+}
+
 cmd_health() {
     remote "curl -sS -m 5 http://127.0.0.1:$ENGINE_PORT/health" | python3 -m json.tool
 }
@@ -184,7 +191,7 @@ cmd_ssh() { remote_tty "exec bash -l"; }
 
 usage() {
     sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'
-    echo "Commands: check sync env-init env-edit deploy test test-live health metrics report"
+    echo "Commands: check sync env-init env-edit deploy test test-live bench health metrics report"
     echo "          netcut [seconds] status logs down restart ssh"
 }
 
@@ -198,6 +205,7 @@ case "$command" in
     deploy) cmd_deploy ;;
     test) cmd_test "$@" ;;
     test-live) cmd_test_live "$@" ;;
+    bench) cmd_bench "$@" ;;
     health) cmd_health ;;
     metrics) cmd_metrics ;;
     report) cmd_report ;;

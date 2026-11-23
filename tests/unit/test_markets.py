@@ -45,6 +45,21 @@ def test_significant_digits_market_with_aliased_quote() -> None:
     assert spec.market_id == "tBTCUST"
     assert spec.precision_mode is PrecisionMode.SIGNIFICANT_DIGITS
     assert spec.price_precision == Decimal(5)
+    # Amounts have 8 decimal places, not 8 significant digits
+    # (https://docs.bitfinex.com/docs/introduction#amount-precision).
+    assert spec.amount_mode is PrecisionMode.DECIMAL_PLACES
+    assert spec.amount_precision == Decimal(8)
+    assert spec.min_amount == Decimal("1e-05")
+
+
+def test_amount_mode_follows_the_exchange_mode_elsewhere() -> None:
+    spec = market_spec_from_ccxt(
+        exchange="binance",
+        symbol="BTC/USDT",
+        market=ccxt_market("BTC/USDT"),
+        ccxt_precision_mode=TICK_SIZE,
+    )
+    assert spec.amount_mode is PrecisionMode.TICK_SIZE
 
 
 @pytest.mark.parametrize(

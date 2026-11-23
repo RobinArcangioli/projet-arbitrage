@@ -39,13 +39,18 @@ detection:
   # its exchange delivered a frame within this time: an unchanged book on a live stream
   # stays usable up to connectors.book_silence_timeout_s (docs/DECISIONS.md D11).
   max_book_age_ms: 1500
+  # An opportunity is above the threshold when, at the reference size, both its net
+  # spread (bps of the buy cost) and its net profit reach these values (docs D12).
   min_net_profit_bps: 10             # threshold = lower bound of the recorded range
   min_net_profit_usdt: 5
-  min_persistence_ms: 300
-  close_grace_ms: 200
-  reference_trade_size_usdt: 5000
-  max_trade_size_usdt: 50000
-  rebalancing_cost_bps: 2
+  min_persistence_ms: 300            # shorter opportunities are neither alerted nor recorded
+  close_grace_ms: 200                # shorter dips below the threshold do not end it
+  reference_trade_size_usdt: 5000    # size of the reference evaluation (before fees)
+  max_trade_size_usdt: 50000         # cap of the maximum profitable size (buy notional)
+  rebalancing_cost_bps: 2            # amortised inventory rebalancing, withdrawal fees included
+
+# Trading fees per exchange, relative to this file (spec 6.3).
+fees_file: fees.yaml
 
 alerts:
   telegram:

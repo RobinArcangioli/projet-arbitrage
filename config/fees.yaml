@@ -1,0 +1,78 @@
+# Spot trading fees per exchange (specification section 6.3), as rates: 0.001 = 0.1 %.
+#
+# Values are the lowest tier of each official schedule (regular / VIP 0 user), without
+# token discounts (BNB, MX, PT, ...). The detection engine charges the taker rate on both
+# legs: the two legs are market (aggressive) orders. `maker` is informative.
+#
+# Every entry cites its source and the date it was checked. `to_verify: true` marks rates
+# that could not be read on the exchange's fee schedule page itself (see `note`): check
+# them on the account's own fee page before relying on them. Exchanges may apply other
+# rates depending on the user's region or promotions.
+#
+# Optional per-market overrides, keyed by unified symbol:
+#   markets:
+#     BTC/USDT: { taker: 0.0005, maker: 0, source: https://..., verified: 2026-11-23 }
+#
+# The service refuses to start if an enabled exchange has no entry here.
+
+exchanges:
+  binance:
+    taker: 0.001
+    maker: 0.001
+    source: https://www.binance.com/en/fee/trading
+    verified: 2026-11-23
+    note: >-
+      "Regular User" row: maker 0.100 %, taker 0.100 % (0.075 % when paying fees in BNB,
+      not applied here).
+
+  okx:
+    taker: 0.001
+    maker: 0.0008
+    source: https://www.okx.com/fees
+    verified: 2026-11-23
+    note: >-
+      Spot, Standard, "Regular user": maker 0.0800 %, taker 0.1000 %. Served from
+      France as the European page (okx.com/en-eu/fees); OKX states that fees may vary
+      by region.
+
+  bybit:
+    taker: 0.001
+    maker: 0.001
+    source: https://www.bybit.com/en/help-center/article/Trading-Fee-Structure
+    verified: 2026-11-23
+    note: >-
+      VIP 0, Spot Trading (Crypto-Crypto): taker 0.1000 %, maker 0.1000 % (article
+      updated 2026-11-20). Bybit states that rates may vary by region.
+
+  phemex:
+    taker: 0.001
+    maker: 0.001
+    source: https://api.phemex.com/public/products
+    verified: 2026-11-23
+    to_verify: true
+    note: >-
+      defaultTakerFee / defaultMakerFee = 0.001 for sBTCUSDT, sETHUSDT and sSOLUSDT in the
+      official public products endpoint. The fee page (https://phemex.com/fees-conditions)
+      shows no rates without signing in.
+
+  mexc:
+    taker: 0.0005
+    maker: 0
+    source: https://api.mexc.com/api/v3/exchangeInfo
+    verified: 2026-11-23
+    to_verify: true
+    note: >-
+      takerCommission 0.0005 / makerCommission 0 for BTCUSDT, ETHUSDT and SOLUSDT in the
+      official exchangeInfo endpoint. The fee page (https://www.mexc.com/fee) shows no
+      rates without signing in and states that they may vary with platform events or
+      user region.
+
+  bitfinex:
+    taker: 0
+    maker: 0
+    source: https://www.bitfinex.com/fees
+    verified: 2026-11-23
+    note: >-
+      "Spot and Margin trades: Maker fees Zero, Taker fees Zero". Zero fees are permanent
+      and apply to every customer, with no volume or token condition
+      (https://www.bitfinex.com/zero-fee-trading/).

@@ -71,10 +71,14 @@ async def test_books_are_received_and_consistent(profile: ExchangeProfile) -> No
         profile.exchange
     ]
     assert all(m.min_amount is None or m.min_amount > 0 for m in sink.markets)
+    # A side may briefly hold fewer levels than requested when the exchange deletes levels
+    # faster than it publishes the next ones (seen once on Bitfinex, checksum valid).
+    assert max(min(len(u.book.bids), len(u.book.asks)) for u in sink.updates) == 20
     for update in sink.updates:
         book = update.book
         assert not book.is_crossed
-        assert len(book.bids) == len(book.asks) == 20
+        assert 0 < len(book.bids) <= 20
+        assert 0 < len(book.asks) <= 20
         if profile.exchange not in WITHOUT_EXCHANGE_TIME and not update.first_after_sync:
             # The first book of a sync may come from a REST snapshot without event time.
             assert book.exchange_ts_ms is not None

@@ -41,6 +41,10 @@ test-live: ## Tests against real exchanges (network required)
 ci: ## Local CI: lint, format check, type check, offline tests
 	scripts/ci.sh
 
+.PHONY: bench
+bench: ## Detection engine time per book update (target < 1 ms)
+	uv run python scripts/engine_benchmark.py
+
 .PHONY: run
 run: .env ## Run the engine on the host (without Docker)
 	uv run python -m arbitrage
@@ -84,7 +88,7 @@ metrics: ## Show the engine arb_* metrics
 
 REMOTE := scripts/remote.sh
 
-.PHONY: vps-check vps-env-init vps-env-edit vps-sync vps-deploy vps-test vps-test-live \
+.PHONY: vps-check vps-env-init vps-env-edit vps-sync vps-deploy vps-test vps-test-live vps-bench \
 	vps-health vps-metrics vps-report vps-netcut vps-ps vps-logs vps-restart vps-down vps-ssh
 vps-check: ## VPS: check prerequisites (docker, NTP, disk, port, exchanges)
 	@$(REMOTE) check
@@ -100,11 +104,13 @@ vps-test: ## VPS: lint, type check and offline tests in a container on the serve
 	@$(REMOTE) test
 vps-test-live: ## VPS: live exchange tests from the server
 	@$(REMOTE) test-live
+vps-bench: ## VPS: detection engine time per book update, on the server
+	@$(REMOTE) bench
 vps-health: ## VPS: engine /health
 	@$(REMOTE) health
 vps-metrics: ## VPS: engine arb_* metrics
 	@$(REMOTE) metrics
-vps-report: ## VPS: latency and book update intervals per exchange
+vps-report: ## VPS: latency, book update intervals, engine time, spreads, opportunities
 	@$(REMOTE) report
 vps-netcut: ## VPS: simulate a network outage of the engine (OUTAGE_S=30)
 	@$(REMOTE) netcut $(or $(OUTAGE_S),30)

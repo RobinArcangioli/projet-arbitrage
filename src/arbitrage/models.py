@@ -90,11 +90,17 @@ class MarketSpec:
     exchange: str
     symbol: str  # unified symbol, e.g. "BTC/USDT"
     market_id: str  # exchange-native id, e.g. "BTCUSDT", "BTC-USDT", "tBTCUST"
-    precision_mode: PrecisionMode
+    precision_mode: PrecisionMode  # how price_precision is expressed
     price_precision: Decimal | None
     amount_precision: Decimal | None
     min_amount: Decimal | None
     min_cost_usdt: Decimal | None
+    # How amount_precision is expressed, when it differs from precision_mode (Bitfinex).
+    amount_precision_mode: PrecisionMode | None = None
+
+    @property
+    def amount_mode(self) -> PrecisionMode:
+        return self.amount_precision_mode or self.precision_mode
 
 
 class InvalidationReason(StrEnum):

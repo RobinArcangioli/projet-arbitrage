@@ -111,12 +111,12 @@ class BookStore:
         if book is None:
             return Freshness.STALE
         age_ms = book.age_ms(now_mono_ns)
-        if age_ms <= self._policy.max_age_ms:
+        if age_ms < self._policy.max_age_ms:  # spec 3.4: age < max_book_age_ms
             return Freshness.UPDATED
         alive = self._alive_mono_ns.get(entry.exchange)
         if (
             alive is not None
-            and (now_mono_ns - alive) / NS_PER_MS <= self._policy.max_age_ms
+            and (now_mono_ns - alive) / NS_PER_MS < self._policy.max_age_ms
             and age_ms <= self._policy.max_quiet_age_ms
         ):
             return Freshness.QUIET

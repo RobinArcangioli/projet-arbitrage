@@ -81,6 +81,7 @@ class HealthReporter:
                     books[symbol]["market"] = {
                         "id": spec.market_id,
                         "precision_mode": spec.precision_mode.value,
+                        "amount_precision_mode": spec.amount_mode.value,
                         "price_precision": _text(spec.price_precision),
                         "amount_precision": _text(spec.amount_precision),
                         "min_amount": _text(spec.min_amount),

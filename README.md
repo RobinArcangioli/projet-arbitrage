@@ -6,10 +6,12 @@ real depth of the books. **It never places orders and uses no private API key.**
 USDT is the single reference currency: every amount is expressed in USDT
 (see [docs/DECISIONS.md](docs/DECISIONS.md)).
 
-> Status: **milestone 2 (multi-exchange)** — live `BTC/ETH/SOL-USDT` books on Binance,
-> OKX, Bybit, Phemex, MEXC and Bitfinex, market discovery with trading constraints,
-> `/health` and `/metrics`. Detection, Telegram alerts and storage arrive in later
-> milestones.
+> Status: **milestone 3 (detection engine)**: live `BTC/ETH/SOL-USDT` books on Binance,
+> OKX, Bybit, Phemex, MEXC and Bitfinex, market discovery with trading constraints, and
+> detection of opportunities net of fees (VWAP over the real depth, maximum profitable
+> size, reliability filters, lifecycle `[threshold : max]` + duration). Opportunities are
+> logged (`opportunity_opened` / `opportunity_closed`); Telegram alerts and storage arrive
+> in milestone 4.
 
 ## Requirements
 
@@ -32,11 +34,12 @@ make vps-env-init    # once: create the server .env (mode 600) from .env.example
 make vps-env-edit    # edit the server .env (real Telegram values needed from milestone 4)
 make vps-test        # ruff + mypy --strict + offline tests, in a container on the server
 make vps-test-live   # live tests against the real exchanges, from the server
+make vps-bench       # detection engine time per book update, on the server
 make vps-deploy      # copy the working tree, build the image, (re)start the stack
 make vps-ps          # STATUS shows "(healthy)" while /health answers HTTP 200
 make vps-health      # JSON status of every exchange and book
 make vps-metrics     # Prometheus metrics (arb_*)
-make vps-report      # latency and book update intervals per exchange
+make vps-report      # latency, book update intervals, engine time, best net spreads
 make vps-logs        # follow the JSON logs (Ctrl-C to quit)
 make vps-netcut      # cut the engine network for OUTAGE_S seconds (default 30), then check recovery
 make vps-restart     # restart the engine (reloads config/)
@@ -85,13 +88,41 @@ The host port can be changed with `ENGINE_HTTP_PORT` in `.env`.
 - `config/config.yaml` — every non-secret setting, validated at startup (an invalid value
   stops the service with an explicit message). It is mounted read-only in the container:
   edit it and run `docker compose restart engine`.
+- `config/fees.yaml` — spot trading fees per exchange (lowest tier of the official
+  schedules), each with its source URL and verification date; `to_verify: true` marks
+  rates to confirm (currently Phemex and MEXC, logged as `fees_to_verify` at startup).
+  The service refuses to start if an enabled exchange has no fees.
 - `.env` — secrets only, never committed (see `.env.example`).
+
+## Detection
+
+For each symbol and each ordered pair of exchanges (buy on A, sell on B, both directions),
+the engine evaluates, at every update of one of the two books:
+
+- the **net spread at the reference size** (`reference_trade_size_usdt`): VWAP of A's
+  asks and B's bids for the same amount, taker fees on both legs, amortised rebalancing
+  cost (`rebalancing_cost_bps`); compared with the thresholds `min_net_profit_bps` and
+  `min_net_profit_usdt`;
+- the **maximum profitable size**, walking both books up to `max_trade_size_usdt`.
+
+Amounts respect each market's amount step and minimums. Only valid books are used (fresh,
+not crossed, synchronised). An opportunity starts when the net spread reaches the
+threshold, ends when it falls below for longer than `close_grace_ms`, and is reported
+only if it lasted at least `min_persistence_ms`, as
+`BTC/USDT | buy mexc -> sell bybit | [10 bps : 34 bps] | 2400 ms`. The exact conventions
+are in [docs/DECISIONS.md](docs/DECISIONS.md) D12.
+
+Engine metrics: `arb_engine_update_seconds` (time per book update, target < 1 ms on
+average), `arb_net_spread_bps{symbol,buy_exchange,sell_exchange}` (current net spread at
+the reference size, NaN when not evaluable), `arb_opportunities_open`,
+`arb_opportunities_total{...,outcome="recorded"|"too_short"}`, `arb_engine_errors_total`.
 
 ## Development
 
 ```bash
 make install     # uv sync
 make ci          # ruff + mypy --strict + pytest (offline)
+make bench       # detection engine time per book update (CPU only, no network)
 make test-live   # tests against the real exchanges (network)
 make run         # run the engine on the host, reads .env (listens on 8100)
 ```
@@ -103,14 +134,18 @@ config/            configuration (YAML)
 docs/              design decisions
 src/arbitrage/
   config.py        configuration models and loading
+  fees.py          fee schedule (config/fees.yaml) and the FeeProvider interface
   models.py        OrderBook, BookLevel, connector events
   connectors/      MarketDataConnector interface, ccxt connector, exchange profiles
   orderbook/       in-memory book store (validity, freshness)
-  dispatcher.py    fan-out of connector events
+  engine/          detection: book math (VWAP), market constraints, economics,
+                   pair evaluation, opportunity lifecycle, event-driven engine, sinks
+  dispatcher.py    fan-out of connector events (store, metrics, engine)
   metrics.py       Prometheus metrics
   health.py        /health and /metrics HTTP server
   healthcheck.py   container health probe
-scripts/           ci.sh (lint, types, tests), remote.sh (VPS deployment and tests)
+scripts/           ci.sh (lint, types, tests), remote.sh (VPS deployment and tests),
+                   market_report.py (metrics summary), engine_benchmark.py
 tests/unit/        offline tests
 tests/integration/ live tests (marked `live`)
 ```
@@ -143,4 +178,5 @@ but carried by connections that are all still delivering frames (see
 (`updated`, `quiet` or `stale`).
 
 `make vps-report` summarises, per exchange, the latency between the exchange's event time
-and local receipt and the time between two updates of each book.
+and local receipt and the time between two updates of each book, then the engine time per
+update, the best current net spreads and the finished opportunities per pair.

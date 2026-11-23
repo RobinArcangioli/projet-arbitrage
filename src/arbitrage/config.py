@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from enum import StrEnum
 from pathlib import Path
-from typing import Any, Self
+from typing import TYPE_CHECKING, Any, Self
 
 import yaml
 from pydantic import (
@@ -27,6 +27,9 @@ from pydantic import (
     model_validator,
 )
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+if TYPE_CHECKING:
+    from arbitrage.fees import FeeSchedule
 
 CONFIG_PATH_ENV = "ARB_CONFIG_PATH"
 DEFAULT_CONFIG_PATH = Path("config/config.yaml")
@@ -161,6 +164,8 @@ class AppConfig(_Section):
     exchanges: dict[ExchangeId, ExchangeSettings]
     assets: list[str] = Field(min_length=1)
     reference_currency: str = REFERENCE_CURRENCY
+    # Trading fees (specification section 6.3), relative to this configuration file.
+    fees_file: str = "fees.yaml"
     connectors: ConnectorSection = ConnectorSection()
     detection: DetectionSection
     alerts: AlertsSection = AlertsSection()
@@ -234,6 +239,7 @@ class Settings:
     config: AppConfig
     secrets: Secrets
     config_path: Path
+    fees: FeeSchedule
 
 
 class _DecimalSafeLoader(yaml.SafeLoader):
@@ -252,7 +258,7 @@ def _construct_decimal(loader: yaml.SafeLoader, node: yaml.ScalarNode) -> Decima
 _DecimalSafeLoader.add_constructor("tag:yaml.org,2002:float", _construct_decimal)
 
 
-def _format_errors(title: str, exc: ValidationError, *, env_names: bool = False) -> str:
+def format_errors(title: str, exc: ValidationError, *, env_names: bool = False) -> str:
     lines = [title]
     for err in exc.errors():
         loc = ".".join(str(part) for part in err["loc"]) or "<root>"
@@ -262,7 +268,8 @@ def _format_errors(title: str, exc: ValidationError, *, env_names: bool = False)
     return "\n".join(lines)
 
 
-def load_config(path: Path) -> AppConfig:
+def read_yaml(path: Path) -> dict[str, Any]:
+    """Read a YAML mapping, with floating-point scalars parsed as exact ``Decimal``."""
     try:
         raw: Any = yaml.load(path.read_text(encoding="utf-8"), Loader=_DecimalSafeLoader)  # noqa: S506 - SafeLoader subclass
     except OSError as exc:
@@ -271,10 +278,15 @@ def load_config(path: Path) -> AppConfig:
         raise ConfigError(f"invalid YAML in {path}: {exc}") from exc
     if not isinstance(raw, dict):
         raise ConfigError(f"{path} must contain a YAML mapping at the top level")
+    return raw
+
+
+def load_config(path: Path) -> AppConfig:
+    raw = read_yaml(path)
     try:
         return AppConfig.model_validate(raw)
     except ValidationError as exc:
-        raise ConfigError(_format_errors(f"invalid configuration in {path}:", exc)) from exc
+        raise ConfigError(format_errors(f"invalid configuration in {path}:", exc)) from exc
 
 
 def load_secrets(env_file: Path | None = DEFAULT_ENV_FILE) -> Secrets:
@@ -282,7 +294,7 @@ def load_secrets(env_file: Path | None = DEFAULT_ENV_FILE) -> Secrets:
         return Secrets(_env_file=env_file)
     except ValidationError as exc:
         raise ConfigError(
-            _format_errors("invalid or missing secrets:", exc, env_names=True)
+            format_errors("invalid or missing secrets:", exc, env_names=True)
         ) from exc
 
 
@@ -291,5 +303,19 @@ def load_settings(
 ) -> Settings:
     path = config_path or Path(os.environ.get(CONFIG_PATH_ENV, str(DEFAULT_CONFIG_PATH)))
     config = load_config(path)
+    fees = load_fees(config, path)
     secrets = load_secrets(env_file)
-    return Settings(config=config, secrets=secrets, config_path=path)
+    return Settings(config=config, secrets=secrets, config_path=path, fees=fees)
+
+
+def load_fees(config: AppConfig, config_path: Path) -> FeeSchedule:
+    """Load the fee schedule; every enabled exchange must have fees (section 6.3)."""
+    from arbitrage.fees import FeeSchedule
+
+    path = config_path.parent / config.fees_file
+    fees = FeeSchedule.load(path)
+    missing = fees.missing(exchange.value for exchange in config.enabled_exchanges)
+    if missing:
+        names = ", ".join(missing)
+        raise ConfigError(f"no trading fees in {path} for enabled exchange(s): {names}")
+    return fees

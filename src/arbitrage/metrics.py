@@ -7,6 +7,7 @@ create independent instances.
 from __future__ import annotations
 
 from collections.abc import Iterator
+from decimal import Decimal
 
 from prometheus_client import CollectorRegistry, Counter, Gauge, Histogram, generate_latest
 from prometheus_client.core import GaugeMetricFamily, Metric
@@ -14,6 +15,12 @@ from prometheus_client.registry import Collector
 
 from arbitrage import __version__, revision
 from arbitrage.clock import NS_PER_MS, NS_PER_S, Clock
+from arbitrage.engine.types import (
+    OpportunityClosed,
+    OpportunityDiscarded,
+    OpportunityEvent,
+    OpportunityKey,
+)
 from arbitrage.models import InvalidationReason, OrderBook
 from arbitrage.orderbook.store import BookStore
 
@@ -29,6 +36,13 @@ _LATENCY_BUCKETS_S = (
 # alive) and how close it gets to ``connectors.book_silence_timeout_s``.
 _UPDATE_INTERVAL_BUCKETS_S = (
     0.02, 0.05, 0.1, 0.2, 0.5, 1.0, 1.5, 2.0, 3.0, 5.0, 10.0, 30.0, 60.0, 90.0,
+)  # fmt: skip
+
+# Time the engine takes to process one book update (all pairs involving that book). The
+# specification targets less than 1 ms on average (section 6.4).
+_ENGINE_BUCKETS_S = (
+    0.00005, 0.0001, 0.0002, 0.0003, 0.0004, 0.0005, 0.00075, 0.001, 0.0015, 0.002,
+    0.003, 0.005, 0.01, 0.025,
 )  # fmt: skip
 
 
@@ -77,11 +91,64 @@ class Metrics:
             ["exchange"],
             registry=r,
         )
+        self.engine_update = Histogram(
+            "arb_engine_update_seconds",
+            "Detection engine time to process one book update.",
+            buckets=_ENGINE_BUCKETS_S,
+            registry=r,
+        )
+        self.engine_errors = Counter(
+            "arb_engine_errors", "Pair evaluations that failed unexpectedly.", registry=r
+        )
+        self.net_spread = Gauge(
+            "arb_net_spread_bps",
+            "Current net spread at the reference size, in bps (NaN when not evaluable).",
+            ["symbol", "buy_exchange", "sell_exchange"],
+            registry=r,
+        )
+        self.opportunities_open = Gauge(
+            "arb_opportunities_open", "Opportunities currently open (persisted).", registry=r
+        )
+        self.opportunities = Counter(
+            "arb_opportunities",
+            "Finished opportunities: recorded, or too short to be recorded.",
+            ["symbol", "buy_exchange", "sell_exchange", "outcome"],
+            registry=r,
+        )
         build_info = Gauge(
             "arb_build_info", "Build information.", ["version", "revision", "mode"], registry=r
         )
         build_info.labels(version=__version__, revision=revision(), mode="alert_only").set(1)
         self._ws_children: dict[str, Counter] = {}
+        self._spread_children: dict[OpportunityKey, Gauge] = {}
+
+    def observe_engine_update(self, seconds: float) -> None:
+        self.engine_update.observe(seconds)
+
+    def set_net_spread(self, key: OpportunityKey, net_bps: Decimal | None) -> None:
+        child = self._spread_children.get(key)
+        if child is None:
+            child = self._spread_children[key] = self.net_spread.labels(
+                symbol=key.symbol, buy_exchange=key.buy_exchange, sell_exchange=key.sell_exchange
+            )
+        child.set(float("nan") if net_bps is None else float(net_bps))  # display only
+
+    def set_open_opportunities(self, count: int) -> None:
+        self.opportunities_open.set(count)
+
+    def observe_opportunity(self, event: OpportunityEvent) -> None:
+        if isinstance(event, OpportunityClosed):
+            outcome = "recorded"
+        elif isinstance(event, OpportunityDiscarded):
+            outcome = "too_short"
+        else:
+            return
+        self.opportunities.labels(
+            symbol=event.key.symbol,
+            buy_exchange=event.key.buy_exchange,
+            sell_exchange=event.key.sell_exchange,
+            outcome=outcome,
+        ).inc()
 
     def observe_raw_message(self, exchange: str) -> None:
         child = self._ws_children.get(exchange)

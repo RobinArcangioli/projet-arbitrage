@@ -15,7 +15,7 @@ from arbitrage.config import (
     load_secrets,
     load_settings,
 )
-from tests.helpers import SHIPPED_CONFIG, config_dict, write_yaml
+from tests.helpers import SHIPPED_CONFIG, SHIPPED_FEES, config_dict, write_yaml
 
 
 @pytest.fixture
@@ -193,7 +193,9 @@ def test_load_settings_honours_config_path_env(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     path = write_yaml(tmp_path / "custom.yaml", config_dict(assets=["ETH"]))
+    (tmp_path / "fees.yaml").write_text(SHIPPED_FEES.read_text(encoding="utf-8"), "utf-8")
     monkeypatch.setenv(CONFIG_PATH_ENV, str(path))
     settings = load_settings(env_file=None)
     assert settings.config_path == path
     assert settings.config.symbols == ["ETH/USDT"]
+    assert settings.fees.taker_fee("binance", "ETH/USDT") == Decimal("0.001")
