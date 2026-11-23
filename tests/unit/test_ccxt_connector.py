@@ -1,0 +1,334 @@
+"""CcxtConnector behaviour against a scripted fake ccxt exchange (no network)."""
+
+from __future__ import annotations
+
+import asyncio
+from collections import Counter
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from typing import Any
+
+import ccxt
+import pytest
+
+from arbitrage.clock import ManualClock, SystemClock
+from arbitrage.connectors.ccxt_connector import CcxtConnector, CcxtExchange, RawMessageCallback
+from arbitrage.models import ConnectorEventKind, ConnectorState, InvalidationReason
+from tests.helpers import FAST_CONNECTOR_SETTINGS, RecordingSink, ccxt_book, wait_until
+
+SYMBOLS = ("BTC/USDT", "ETH/USDT")
+MARKETS = {s: {"symbol": s, "spot": True, "active": True} for s in SYMBOLS}
+GOOD_BOOK = ccxt_book([(100.0, 1.0)], [(101.0, 1.0)], timestamp=1_700_000_000_000, nonce=1)
+
+
+class FakeExchange:
+    """Each ``watch_order_book`` call pops the next scripted item for that symbol:
+    a book dict is returned, an exception is raised; an empty queue blocks (silence)."""
+
+    def __init__(self, markets: Mapping[str, Any], on_raw: RawMessageCallback) -> None:
+        self.markets = dict(markets)
+        self.on_raw = on_raw
+        self.queues: dict[str, asyncio.Queue[Any]] = {}
+        self.watch_calls: Counter[str] = Counter()
+        self.load_error: BaseException | None = None
+        self.closed = False
+
+    def queue(self, symbol: str) -> asyncio.Queue[Any]:
+        return self.queues.setdefault(symbol, asyncio.Queue())
+
+    def push(self, symbol: str, *items: Any) -> None:
+        for item in items:
+            self.queue(symbol).put_nowait(item)
+
+    async def load_markets(self) -> Mapping[str, Any]:
+        if self.load_error is not None:
+            raise self.load_error
+        return self.markets
+
+    async def watch_order_book(self, symbol: str, limit: int | None = None) -> Any:
+        self.watch_calls[symbol] += 1
+        item = await self.queue(symbol).get()
+        if isinstance(item, BaseException):
+            raise item
+        return item
+
+    async def close(self) -> None:
+        self.closed = True
+
+
+@dataclass
+class Harness:
+    markets: Mapping[str, Any] = field(default_factory=lambda: MARKETS)
+    exchanges: list[FakeExchange] = field(default_factory=list)
+    sleeps: list[float] = field(default_factory=list)
+    sink: RecordingSink = field(default_factory=RecordingSink)
+    load_errors: list[BaseException] = field(default_factory=list)
+
+    def factory(self, on_raw: RawMessageCallback) -> CcxtExchange:
+        exchange = FakeExchange(self.markets, on_raw)
+        if self.load_errors:
+            exchange.load_error = self.load_errors.pop(0)
+        self.exchanges.append(exchange)
+        return exchange
+
+    async def fake_sleep(self, delay: float) -> None:
+        self.sleeps.append(delay)
+        await asyncio.sleep(0)
+
+    @property
+    def current(self) -> FakeExchange:
+        return self.exchanges[-1]
+
+    async def wait_sessions(self, count: int) -> None:
+        await wait_until(lambda: len(self.exchanges) >= count)
+
+    def connector(self, clock: Any = None, **settings: Any) -> CcxtConnector:
+        return CcxtConnector(
+            exchange="binance",
+            symbols=SYMBOLS,
+            depth=20,
+            settings=FAST_CONNECTOR_SETTINGS.model_copy(update=settings),
+            factory=self.factory,
+            sink=self.sink,
+            clock=clock or SystemClock(),
+            sleep=self.fake_sleep,
+        )
+
+
+@pytest.fixture
+def harness() -> Harness:
+    return Harness()
+
+
+async def _started(h: Harness, **settings: Any) -> CcxtConnector:
+    connector = h.connector(**settings)
+    await connector.start()
+    await h.wait_sessions(1)
+    return connector
+
+
+async def test_streams_updates_and_reports_connected(harness: Harness) -> None:
+    connector = await _started(harness)
+    harness.current.push("BTC/USDT", GOOD_BOOK, GOOD_BOOK)
+    await wait_until(lambda: len(harness.sink.updates) == 2)
+
+    first, second = harness.sink.updates
+    assert first.first_after_sync
+    assert not second.first_after_sync
+    assert first.book.symbol == "BTC/USDT"
+    assert first.book.exchange_ts_ms == 1_700_000_000_000
+    assert len(harness.sink.events_of(ConnectorEventKind.CONNECTED)) == 1
+    assert connector.health().state is ConnectorState.CONNECTED
+    await connector.stop()
+
+
+async def test_sequence_gap_resyncs_only_that_book(harness: Harness) -> None:
+    connector = await _started(harness)
+    harness.current.push("BTC/USDT", GOOD_BOOK, ccxt.ChecksumError("gap"), GOOD_BOOK)
+    await wait_until(lambda: len(harness.sink.updates) == 2)
+
+    gaps = harness.sink.invalidations_of(InvalidationReason.SEQUENCE_GAP)
+    assert [(g.symbol, g.reason) for g in gaps] == [("BTC/USDT", InvalidationReason.SEQUENCE_GAP)]
+    resyncs = harness.sink.events_of(ConnectorEventKind.RESYNC)
+    assert [e.symbol for e in resyncs] == ["BTC/USDT"]
+    assert harness.sink.updates[1].first_after_sync  # fresh snapshot after the resync
+    assert len(harness.exchanges) == 1  # same session: no reconnection
+    assert harness.current.watch_calls["BTC/USDT"] == 4
+    await connector.stop()
+
+
+async def test_invalid_nonce_is_treated_as_sequence_gap(harness: Harness) -> None:
+    connector = await _started(harness)
+    harness.current.push("ETH/USDT", ccxt.InvalidNonce("nonce"), GOOD_BOOK)
+    await wait_until(lambda: len(harness.sink.updates) == 1)
+    assert harness.sink.invalidations_of(InvalidationReason.SEQUENCE_GAP)[0].symbol == "ETH/USDT"
+    await connector.stop()
+
+
+async def test_repeated_gaps_restart_the_session(harness: Harness) -> None:
+    connector = await _started(harness)  # max_resyncs_per_minute = 2
+    harness.current.push("BTC/USDT", *(ccxt.ChecksumError("gap") for _ in range(3)))
+    await harness.wait_sessions(2)
+
+    assert harness.exchanges[0].closed
+    disconnected = harness.sink.events_of(ConnectorEventKind.DISCONNECTED)
+    assert disconnected[0].reason is InvalidationReason.SEQUENCE_GAP
+    assert "more than 2 resyncs" in (disconnected[0].detail or "")
+    await connector.stop()
+
+
+async def test_network_error_restarts_session_with_growing_backoff(harness: Harness) -> None:
+    connector = await _started(harness)
+    harness.current.push("BTC/USDT", GOOD_BOOK, ccxt.NetworkError("connection reset"))
+    await harness.wait_sessions(2)
+    harness.current.push("BTC/USDT", ccxt.NetworkError("connection reset again"))
+    await harness.wait_sessions(3)
+
+    assert harness.exchanges[0].closed
+    assert harness.exchanges[1].closed
+    # Every book of the exchange is invalidated when a session ends.
+    ended = harness.sink.invalidations_of(InvalidationReason.DISCONNECTED)
+    assert {i.symbol for i in ended[:2]} == set(SYMBOLS)
+    # Equal-jitter exponential backoff: attempt 1 in [0.5, 1], attempt 2 in [1, 2].
+    assert 0.5 <= harness.sleeps[0] <= 1.0
+    assert 1.0 <= harness.sleeps[1] <= 2.0
+    assert connector.health().reconnects == 2
+    assert "NetworkError: connection reset again" in (connector.health().last_error or "")
+    await connector.stop()
+
+
+async def test_silent_stream_triggers_reconnection(harness: Harness) -> None:
+    connector = await _started(harness, silence_timeout_s=0.05)
+    harness.current.push("BTC/USDT", GOOD_BOOK)  # then nothing: the stream goes silent
+    await harness.wait_sessions(2)
+
+    disconnected = harness.sink.events_of(ConnectorEventKind.DISCONNECTED)[0]
+    assert disconnected.reason is InvalidationReason.STALE_STREAM
+    assert "no BTC/USDT order book update within 0.05 s" in (disconnected.detail or "")
+    await connector.stop()
+
+
+async def test_no_first_snapshot_within_initial_timeout(harness: Harness) -> None:
+    connector = await _started(harness, initial_sync_timeout_s=0.05)
+    await harness.wait_sessions(2)
+    reason = harness.sink.events_of(ConnectorEventKind.DISCONNECTED)[0].reason
+    assert reason is InvalidationReason.STALE_STREAM
+    await connector.stop()
+
+
+async def test_crossed_book_is_never_forwarded(harness: Harness) -> None:
+    connector = await _started(harness)
+    crossed = ccxt_book([(101.0, 1.0)], [(100.0, 1.0)])
+    harness.current.push("BTC/USDT", crossed)
+    await harness.wait_sessions(2)
+
+    assert harness.sink.updates == []
+    crossed_inv = harness.sink.invalidations_of(InvalidationReason.CROSSED_BOOK)
+    assert crossed_inv[0].symbol == "BTC/USDT"
+    assert "best bid 101.0 >= best ask 100.0" in (crossed_inv[0].detail or "")
+    assert harness.sink.events_of(ConnectorEventKind.RESYNC)[0].reason is (
+        InvalidationReason.CROSSED_BOOK
+    )
+    await connector.stop()
+
+
+async def test_malformed_book_restarts_session(harness: Harness) -> None:
+    connector = await _started(harness)
+    harness.current.push("BTC/USDT", {"bids": None, "asks": []})
+    await harness.wait_sessions(2)
+    assert harness.sink.updates == []
+    assert harness.sink.invalidations_of(InvalidationReason.MALFORMED)[0].symbol == "BTC/USDT"
+    await connector.stop()
+
+
+async def test_unavailable_symbol_is_skipped(harness: Harness) -> None:
+    harness.markets = {
+        "BTC/USDT": MARKETS["BTC/USDT"],
+        "ETH/USDT": {"symbol": "ETH/USDT", "spot": True, "active": False},
+    }
+    connector = await _started(harness)
+    harness.current.push("BTC/USDT", GOOD_BOOK)
+    await wait_until(lambda: len(harness.sink.updates) == 1)
+
+    unavailable = harness.sink.events_of(ConnectorEventKind.SYMBOL_UNAVAILABLE)
+    assert [e.symbol for e in unavailable] == ["ETH/USDT"]
+    assert harness.current.watch_calls["ETH/USDT"] == 0
+    await connector.stop()
+
+
+async def test_no_available_symbol_backs_off(harness: Harness) -> None:
+    harness.markets = {}
+    connector = await _started(harness)
+    await harness.wait_sessions(2)
+    disconnected = harness.sink.events_of(ConnectorEventKind.DISCONNECTED)[0]
+    assert disconnected.reason is InvalidationReason.UNAVAILABLE
+    await connector.stop()
+
+
+async def test_market_loading_failure_backs_off(harness: Harness) -> None:
+    harness.load_errors = [ccxt.ExchangeNotAvailable("503"), ccxt.RequestTimeout("timeout")]
+    connector = await _started(harness)
+    await harness.wait_sessions(3)
+    harness.current.push("BTC/USDT", GOOD_BOOK)
+    await wait_until(lambda: len(harness.sink.updates) == 1)
+    assert len(harness.sleeps) == 2
+    assert connector.health().state is ConnectorState.CONNECTED
+    await connector.stop()
+
+
+async def test_healthy_session_resets_backoff(harness: Harness) -> None:
+    clock = ManualClock(start_monotonic_ns=1, start_time_ns=1)
+    connector = harness.connector(clock=clock)
+    await connector.start()
+    await harness.wait_sessions(1)
+    # Two quick failures: backoff grows to attempt 2.
+    harness.current.push("BTC/USDT", ccxt.NetworkError("1"))
+    await harness.wait_sessions(2)
+    harness.current.push("BTC/USDT", ccxt.NetworkError("2"))
+    await harness.wait_sessions(3)
+    # A session that delivered data for longer than healthy_session_s resets it.
+    harness.current.push("BTC/USDT", GOOD_BOOK)
+    await wait_until(lambda: len(harness.sink.updates) == 1)
+    clock.advance_ms(61_000)
+    harness.current.push("BTC/USDT", ccxt.NetworkError("3"))
+    await harness.wait_sessions(4)
+
+    assert 1.0 <= harness.sleeps[1] <= 2.0  # attempt 2
+    assert 0.5 <= harness.sleeps[2] <= 1.0  # back to attempt 1
+    await connector.stop()
+
+
+async def test_raw_messages_are_forwarded_and_tracked(harness: Harness) -> None:
+    connector = await _started(harness)
+    harness.current.on_raw({"e": "depthUpdate"})
+    assert harness.sink.raw == [("binance", {"e": "depthUpdate"})]
+    assert connector.health().last_message_mono_ns is not None
+    await connector.stop()
+
+
+async def test_stop_closes_session_and_invalidates_books(harness: Harness) -> None:
+    connector = await _started(harness)
+    harness.current.push("BTC/USDT", GOOD_BOOK)
+    await wait_until(lambda: len(harness.sink.updates) == 1)
+    await connector.stop()
+
+    assert harness.current.closed
+    stopped = harness.sink.invalidations_of(InvalidationReason.STOPPED)
+    assert {i.symbol for i in stopped} == set(SYMBOLS)
+    assert harness.sink.events_of(ConnectorEventKind.DISCONNECTED)[-1].reason is (
+        InvalidationReason.STOPPED
+    )
+    assert connector.health().state is ConnectorState.STOPPED
+    assert connector.health().last_error is None
+    await connector.stop()  # idempotent
+
+
+async def test_stop_during_backoff(harness: Harness) -> None:
+    blocker = asyncio.Event()
+
+    async def blocking_sleep(delay: float) -> None:
+        harness.sleeps.append(delay)
+        await blocker.wait()
+
+    connector = harness.connector()
+    connector._sleep = blocking_sleep
+    await connector.start()
+    await harness.wait_sessions(1)
+    harness.current.push("BTC/USDT", ccxt.NetworkError("down"))
+    await wait_until(lambda: connector.health().state is ConnectorState.BACKOFF)
+    await connector.stop()
+    assert connector.health().state is ConnectorState.STOPPED
+    assert len(harness.exchanges) == 1
+
+
+def test_connector_requires_symbols(harness: Harness) -> None:
+    with pytest.raises(ValueError, match="at least one symbol"):
+        CcxtConnector(
+            exchange="binance",
+            symbols=[],
+            depth=20,
+            settings=FAST_CONNECTOR_SETTINGS,
+            factory=harness.factory,
+            sink=harness.sink,
+            clock=SystemClock(),
+        )

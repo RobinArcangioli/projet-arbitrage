@@ -1,0 +1,139 @@
+"""Embedded HTTP server: ``GET /health`` (JSON status) and ``GET /metrics`` (Prometheus).
+
+``/health`` answers HTTP 200 while the service runs, with ``status``:
+
+* ``starting`` — within the startup grace period and not every book is valid yet;
+* ``ok`` — every monitored book is valid;
+* ``degraded`` — some books are valid, others are not;
+* ``down`` — no valid book at all after the grace period (HTTP 503).
+"""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from typing import Any
+
+import orjson
+from aiohttp import web
+from prometheus_client import CONTENT_TYPE_LATEST
+
+from arbitrage.clock import NS_PER_MS, NS_PER_S, Clock
+from arbitrage.connectors.base import MarketDataConnector
+from arbitrage.logs import get_logger
+from arbitrage.metrics import Metrics
+from arbitrage.orderbook.store import BookStore
+
+_log = get_logger(__name__)
+
+
+class HealthReporter:
+    def __init__(
+        self,
+        *,
+        connectors: Sequence[MarketDataConnector],
+        store: BookStore,
+        clock: Clock,
+        max_book_age_ms: float,
+        startup_grace_s: float = 60.0,
+        mode: str = "alert_only",
+    ) -> None:
+        self._connectors = connectors
+        self._store = store
+        self._clock = clock
+        self._max_age_ms = max_book_age_ms
+        self._grace_s = startup_grace_s
+        self._mode = mode
+        self._started_mono_ns = clock.monotonic_ns()
+
+    def report(self) -> dict[str, Any]:
+        now = self._clock.monotonic_ns()
+        uptime_s = (now - self._started_mono_ns) / NS_PER_S
+        exchanges: dict[str, Any] = {}
+        total = valid_count = 0
+        for connector in self._connectors:
+            health = connector.health()
+            books: dict[str, Any] = {}
+            for symbol in health.symbols:
+                total += 1
+                entry = self._store.get(health.exchange, symbol)
+                if entry is None:
+                    books[symbol] = {"valid": False, "status": "syncing", "reason": None}
+                    continue
+                is_valid = entry.is_valid(now, self._max_age_ms)
+                valid_count += is_valid
+                book = entry.book
+                books[symbol] = {
+                    "valid": is_valid,
+                    "status": entry.status.value,
+                    "reason": entry.invalid_reason.value if entry.invalid_reason else None,
+                    "age_ms": round(book.age_ms(now), 1) if book else None,
+                    "best_bid": str(book.best_bid.price) if book and book.best_bid else None,
+                    "best_ask": str(book.best_ask.price) if book and book.best_ask else None,
+                    "levels": [len(book.bids), len(book.asks)] if book else None,
+                }
+            last_msg = health.last_message_mono_ns
+            exchanges[health.exchange] = {
+                "state": health.state.value,
+                "reconnects": health.reconnects,
+                "last_error": health.last_error,
+                "last_message_age_ms": (
+                    round((now - last_msg) / NS_PER_MS, 1) if last_msg is not None else None
+                ),
+                "books": books,
+            }
+        if total and valid_count == total:
+            status = "ok"
+        elif uptime_s < self._grace_s:
+            status = "starting"
+        elif valid_count:
+            status = "degraded"
+        else:
+            status = "down"
+        return {
+            "status": status,
+            "mode": self._mode,
+            "uptime_s": round(uptime_s, 1),
+            "books_valid": valid_count,
+            "books_total": total,
+            "exchanges": exchanges,
+        }
+
+
+class HttpServer:
+    def __init__(self, *, host: str, port: int, reporter: HealthReporter, metrics: Metrics) -> None:
+        self._host = host
+        self._port = port
+        self._reporter = reporter
+        self._metrics = metrics
+        self._runner: web.AppRunner | None = None
+
+    def build_app(self) -> web.Application:
+        app = web.Application()
+        app.router.add_get("/health", self._health)
+        app.router.add_get("/metrics", self._metrics_handler)
+        return app
+
+    async def start(self) -> None:
+        runner = web.AppRunner(self.build_app(), access_log=None)
+        await runner.setup()
+        await web.TCPSite(runner, self._host, self._port).start()
+        self._runner = runner
+        _log.info("http_server_started", host=self._host, port=self._port)
+
+    async def stop(self) -> None:
+        if self._runner is not None:
+            await self._runner.cleanup()
+            self._runner = None
+
+    async def _health(self, _request: web.Request) -> web.Response:
+        report = self._reporter.report()
+        return web.Response(
+            body=orjson.dumps(report),
+            status=503 if report["status"] == "down" else 200,
+            content_type="application/json",
+        )
+
+    async def _metrics_handler(self, _request: web.Request) -> web.Response:
+        return web.Response(
+            body=self._metrics.render(), headers={"Content-Type": CONTENT_TYPE_LATEST}
+        )

@@ -1,0 +1,184 @@
+from __future__ import annotations
+
+from decimal import Decimal
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from arbitrage.config import (
+    CONFIG_PATH_ENV,
+    ConfigError,
+    ExchangeId,
+    RunMode,
+    load_config,
+    load_secrets,
+    load_settings,
+)
+from tests.helpers import SHIPPED_CONFIG, config_dict, write_yaml
+
+
+@pytest.fixture
+def secrets_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "123:test-token")
+    monkeypatch.setenv("TELEGRAM_CHAT_ID", "42")
+
+
+def _load(tmp_path: Path, data: Any) -> Any:
+    return load_config(write_yaml(tmp_path / "config.yaml", data))
+
+
+def test_shipped_config_is_valid() -> None:
+    config = load_config(SHIPPED_CONFIG)
+    assert config.app.mode is RunMode.ALERT_ONLY
+    assert config.reference_currency == "USDT"
+    assert config.enabled_exchanges == [ExchangeId.BINANCE]
+    assert config.symbols == ["BTC/USDT", "ETH/USDT", "SOL/USDT"]
+    assert config.detection.reference_trade_size_usdt == Decimal(5000)
+
+
+def test_shipped_config_lists_no_bitstamp() -> None:
+    assert "bitstamp" not in SHIPPED_CONFIG.read_text(encoding="utf-8")
+
+
+def test_symbols_are_identical_usdt_pairs(tmp_path: Path) -> None:
+    config = _load(tmp_path, config_dict(assets=["BTC", "XRP"]))
+    assert config.symbols == ["BTC/USDT", "XRP/USDT"]
+
+
+def test_yaml_floats_are_parsed_as_exact_decimals(tmp_path: Path) -> None:
+    path = tmp_path / "config.yaml"
+    text = write_yaml(path, config_dict()).read_text(encoding="utf-8")
+    path.write_text(text.replace("rebalancing_cost_bps: 2", "rebalancing_cost_bps: 0.1"))
+    config = load_config(path)
+    assert config.detection.rebalancing_cost_bps == Decimal("0.1")  # not 0.1000000000000000055
+
+
+@pytest.mark.parametrize("mode", ["paper", "live"])
+def test_only_alert_only_mode_is_allowed(tmp_path: Path, mode: str) -> None:
+    with pytest.raises(ConfigError, match=r"app\.mode: .*only 'alert_only'"):
+        _load(tmp_path, config_dict(app={"mode": mode}))
+
+
+@pytest.mark.parametrize("currency", ["USDC", "USD", "EUR"])
+def test_usdt_is_the_only_reference_currency(tmp_path: Path, currency: str) -> None:
+    with pytest.raises(ConfigError, match=r"reference_currency: .*USDT is the only"):
+        _load(tmp_path, config_dict(reference_currency=currency))
+
+
+def test_unknown_exchange_is_rejected(tmp_path: Path) -> None:
+    with pytest.raises(ConfigError, match=r"exchanges\.bitstamp"):
+        _load(tmp_path, config_dict(exchanges={"bitstamp": {"enabled": True}}))
+
+
+def test_unknown_key_is_rejected(tmp_path: Path) -> None:
+    data = config_dict()
+    data["detection"]["min_net_profit_bsp"] = 10  # typo
+    with pytest.raises(ConfigError, match=r"detection\.min_net_profit_bsp: Extra inputs"):
+        _load(tmp_path, data)
+
+
+def test_legacy_quote_settings_are_rejected(tmp_path: Path) -> None:
+    with pytest.raises(ConfigError, match="quote_families"):
+        _load(tmp_path, config_dict(quote_families={"USD_LIKE": {"members": ["USDT"]}}))
+
+
+def test_at_least_one_exchange_must_be_enabled(tmp_path: Path) -> None:
+    with pytest.raises(ConfigError, match="at least one exchange must be enabled"):
+        _load(tmp_path, config_dict(exchanges={"binance": {"enabled": False}}))
+
+
+def test_max_trade_size_must_cover_reference_size(tmp_path: Path) -> None:
+    data = config_dict()
+    data["detection"]["max_trade_size_usdt"] = 1000
+    with pytest.raises(ConfigError, match="max_trade_size_usdt must be >="):
+        _load(tmp_path, data)
+
+
+@pytest.mark.parametrize(
+    ("assets", "message"),
+    [
+        (["btc"], "upper-case"),
+        (["BTC", "BTC"], "unique"),
+        (["USDT"], "reference currency, not an asset"),
+        ([], "at least 1 item"),
+    ],
+)
+def test_assets_are_validated(tmp_path: Path, assets: list[str], message: str) -> None:
+    with pytest.raises(ConfigError, match=message):
+        _load(tmp_path, config_dict(assets=assets))
+
+
+def test_negative_threshold_is_rejected(tmp_path: Path) -> None:
+    data = config_dict()
+    data["detection"]["min_net_profit_bps"] = -1
+    with pytest.raises(ConfigError, match=r"detection\.min_net_profit_bps"):
+        _load(tmp_path, data)
+
+
+def test_backoff_bounds_must_be_consistent(tmp_path: Path) -> None:
+    data = config_dict(connectors={"reconnect_initial_delay_s": 10, "reconnect_max_delay_s": 5})
+    with pytest.raises(ConfigError, match="reconnect_initial_delay_s must be <="):
+        _load(tmp_path, data)
+
+
+def test_missing_file_is_reported(tmp_path: Path) -> None:
+    with pytest.raises(ConfigError, match="cannot read configuration file"):
+        load_config(tmp_path / "missing.yaml")
+
+
+def test_invalid_yaml_is_reported(tmp_path: Path) -> None:
+    path = tmp_path / "config.yaml"
+    path.write_text("app: [unclosed\n", encoding="utf-8")
+    with pytest.raises(ConfigError, match="invalid YAML"):
+        load_config(path)
+
+
+def test_non_mapping_yaml_is_reported(tmp_path: Path) -> None:
+    path = tmp_path / "config.yaml"
+    path.write_text("- a\n- b\n", encoding="utf-8")
+    with pytest.raises(ConfigError, match="YAML mapping"):
+        load_config(path)
+
+
+def test_missing_secrets_are_reported_with_env_names(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("TELEGRAM_BOT_TOKEN", raising=False)
+    monkeypatch.delenv("TELEGRAM_CHAT_ID", raising=False)
+    with pytest.raises(ConfigError) as info:
+        load_secrets(env_file=None)
+    assert "TELEGRAM_BOT_TOKEN (environment variable)" in str(info.value)
+    assert "TELEGRAM_CHAT_ID (environment variable)" in str(info.value)
+
+
+def test_blank_secret_is_rejected(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "  ")
+    monkeypatch.setenv("TELEGRAM_CHAT_ID", "42")
+    with pytest.raises(ConfigError, match=r"TELEGRAM_BOT_TOKEN .*must not be empty"):
+        load_secrets(env_file=None)
+
+
+def test_secrets_can_come_from_env_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("TELEGRAM_BOT_TOKEN", raising=False)
+    monkeypatch.delenv("TELEGRAM_CHAT_ID", raising=False)
+    env_file = tmp_path / ".env"
+    env_file.write_text("TELEGRAM_BOT_TOKEN=abc:def\nTELEGRAM_CHAT_ID=-100123\n", encoding="utf-8")
+    secrets = load_secrets(env_file=env_file)
+    assert secrets.telegram_chat_id.get_secret_value() == "-100123"
+
+
+@pytest.mark.usefixtures("secrets_env")
+def test_secrets_are_masked_in_repr() -> None:
+    secrets = load_secrets(env_file=None)
+    assert "test-token" not in repr(secrets)
+    assert "test-token" not in str(secrets)
+
+
+@pytest.mark.usefixtures("secrets_env")
+def test_load_settings_honours_config_path_env(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = write_yaml(tmp_path / "custom.yaml", config_dict(assets=["ETH"]))
+    monkeypatch.setenv(CONFIG_PATH_ENV, str(path))
+    settings = load_settings(env_file=None)
+    assert settings.config_path == path
+    assert settings.config.symbols == ["ETH/USDT"]

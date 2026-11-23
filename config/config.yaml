@@ -1,0 +1,56 @@
+# Arbitrage monitor configuration (non-secret settings only).
+# Secrets (TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID, database password) live in .env only.
+# Every value is validated at startup; an invalid file stops the service with a clear error.
+
+app:
+  log_level: INFO            # DEBUG | INFO | WARNING | ERROR
+  mode: alert_only           # phase 1: the only allowed mode (no order is ever sent)
+
+http:
+  host: 0.0.0.0              # inside the container; published on 127.0.0.1 only by compose
+  port: 8100                 # serves /health and /metrics (must match docker-compose.yml)
+
+# Supported exchanges. Connectors for the disabled ones are delivered in milestone 2.
+exchanges:
+  binance:  { enabled: true }
+  okx:      { enabled: false }
+  bybit:    { enabled: false }
+  phemex:   { enabled: false }
+  mexc:     { enabled: false }
+  bitfinex: { enabled: false }
+
+# Monitored markets are <asset>/<reference_currency> on every enabled exchange.
+assets: [BTC, ETH, SOL]
+reference_currency: USDT     # single reference currency: every amount is in USDT
+
+connectors:
+  initial_sync_timeout_s: 30     # max wait for markets + first snapshot of a (re)sync
+  silence_timeout_s: 10          # no update for this long on a book -> reconnect
+  reconnect_initial_delay_s: 1   # exponential backoff with jitter...
+  reconnect_max_delay_s: 60      # ...capped at this delay
+  healthy_session_s: 60          # a session this long resets the backoff
+  max_resyncs_per_minute: 5      # more sequence gaps than this on one book -> reconnect
+  rest_timeout_s: 10             # timeout of REST calls (markets, snapshots)
+
+detection:
+  order_book_depth: 20               # levels kept per side
+  max_book_age_ms: 1500              # older books are excluded (local receive time)
+  min_net_profit_bps: 10             # threshold = lower bound of the recorded range
+  min_net_profit_usdt: 5
+  min_persistence_ms: 300
+  close_grace_ms: 200
+  reference_trade_size_usdt: 5000
+  max_trade_size_usdt: 50000
+  rebalancing_cost_bps: 2
+
+alerts:
+  telegram:
+    send_on_open: true
+    send_on_close: true
+    cooldown_s: 60
+    max_messages_per_minute: 20
+    disconnect_alert_after_s: 30
+
+storage:
+  spread_sample_hz: 1
+  spread_samples_retention_days: 30

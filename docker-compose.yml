@@ -1,0 +1,36 @@
+# Local stack. Every published port is bound to 127.0.0.1 only.
+# Milestone 4 adds `postgres`; milestone 5 adds `prometheus` and `grafana` (profile `monitoring`).
+name: arbitrage
+
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "5"
+
+services:
+  engine:
+    build:
+      context: .
+    image: arbitrage-engine:local
+    restart: unless-stopped
+    env_file:
+      - path: .env
+        required: true
+    environment:
+      TZ: UTC
+      ARB_CONFIG_PATH: /app/config/config.yaml
+    volumes:
+      # Configuration is mounted read-only: edit config/ and restart, no rebuild needed.
+      - ./config:/app/config:ro
+    ports:
+      # Container port must match `http.port` in config/config.yaml.
+      - "127.0.0.1:${ENGINE_HTTP_PORT:-8100}:8100"
+    networks:
+      - backend
+    stop_grace_period: 30s
+    logging: *default-logging
+
+networks:
+  backend:
+    name: arbitrage-backend
