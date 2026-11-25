@@ -19,7 +19,7 @@ from decimal import Decimal
 
 from arbitrage.clock import Clock
 from arbitrage.config import DetectionSection
-from arbitrage.engine.evaluate import SizeSettings, evaluate_pair
+from arbitrage.engine.evaluate import PairEvaluator, SizeSettings, evaluate_pair
 from arbitrage.engine.lifecycle import OpportunityTracker, TrackerState
 from arbitrage.engine.sink import OpportunitySink
 from arbitrage.engine.types import (
@@ -65,8 +65,10 @@ class DetectionEngine:
         clock: Clock,
         sink: OpportunitySink,
         metrics: Metrics | None = None,
+        evaluate: PairEvaluator = evaluate_pair,
     ) -> None:
         self._store = store
+        self._evaluate_pair = evaluate
         self._markets = markets
         self._fees = fees
         self._clock = clock
@@ -211,7 +213,7 @@ class DetectionEngine:
             sell_fee = self._fees.taker_fee(key.sell_exchange, key.symbol)
         except KeyError:
             return Unavailable.NO_FEES
-        return evaluate_pair(
+        return self._evaluate_pair(
             buy_book=buy_entry.book,
             sell_book=sell_entry.book,
             buy_spec=buy_spec,

@@ -11,16 +11,24 @@
 #   REMOTE_DIR    project dir, relative to the remote home (default: arbitrage)
 #   REMOTE_SUDO   prefix for docker commands (default: sudo; empty if in the docker group)
 #   ENGINE_PORT   engine HTTP port on the server, bound to 127.0.0.1 (default: 8100)
+#   REMOTE_PROFILES  compose profiles enabled on the server (default: monitoring, i.e.
+#                 Prometheus and Grafana; empty for the engine and PostgreSQL only)
+#   GRAFANA_PORT, PROMETHEUS_PORT  their ports on the server (defaults: 3000, 9090)
+#   TUNNEL_GRAFANA_PORT, TUNNEL_PROMETHEUS_PORT  local ends of `tunnel` (13000, 19090)
 set -euo pipefail
 
 REMOTE_HOST="${REMOTE_HOST:-ubuntu@vps-ovh}"
 REMOTE_DIR="${REMOTE_DIR:-arbitrage}"
 REMOTE_SUDO="${REMOTE_SUDO-sudo}"
 ENGINE_PORT="${ENGINE_PORT:-8100}"
+REMOTE_PROFILES="${REMOTE_PROFILES-monitoring}"
+GRAFANA_PORT="${GRAFANA_PORT:-3000}"
+PROMETHEUS_PORT="${PROMETHEUS_PORT:-9090}"
 TEST_IMAGE="arbitrage-engine:test"
 TEST_DB="arbitrage-test-db"          # throwaway PostgreSQL for the database tests
 TEST_NETWORK="arbitrage-test"
 NETWORK="arbitrage-backend"
+RECORDER="arbitrage-record"          # name prefix of the detached recorder containers
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SSH_OPTS=(-o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=15)
@@ -28,14 +36,15 @@ SSH_OPTS=(-o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=15)
 # Run a command in the remote project directory.
 remote() { ssh "${SSH_OPTS[@]}" "$REMOTE_HOST" "cd ~/$REMOTE_DIR && $*"; }
 remote_tty() { ssh -t "${SSH_OPTS[@]}" "$REMOTE_HOST" "cd ~/$REMOTE_DIR && $*"; }
-compose() { remote "$REMOTE_SUDO docker compose $*"; }
+# COMPOSE_PROFILES: https://docs.docker.com/compose/how-tos/environment-variables/envvars/
+compose() { remote "$REMOTE_SUDO env COMPOSE_PROFILES=$REMOTE_PROFILES docker compose $*"; }
 revision() { git -C "$ROOT" describe --always --dirty 2>/dev/null || echo unknown; }
 info() { printf '\033[36m==> %s\033[0m\n' "$*"; }
 
 cmd_check() {
     info "Checking prerequisites on $REMOTE_HOST"
     ssh "${SSH_OPTS[@]}" "$REMOTE_HOST" \
-        "PORT=$ENGINE_PORT SUDO='$REMOTE_SUDO' bash -s" <<'EOF'
+        "PORTS='$ENGINE_PORT:engine $GRAFANA_PORT:grafana $PROMETHEUS_PORT:prometheus' SUDO='$REMOTE_SUDO' bash -s" <<'EOF'
 set -u
 fail=0
 ok() { printf '  [ok]   %s\n' "$*"; }
@@ -61,11 +70,14 @@ free_gb=$(df -BG --output=avail / | tail -1 | tr -dc 0-9)
 if [ "$free_gb" -lt 2 ]; then ko "only ${free_gb} GB free on /"
 elif [ "$free_gb" -lt 5 ]; then warn "only ${free_gb} GB free on / (images need ~1 GB)"
 else ok "${free_gb} GB free on /"; fi
-holder=$(sudo ss -ltnpH "sport = :$PORT" 2>/dev/null | sed -n 's/.*users:(("\([^"]*\)".*/\1/p' | head -1)
-if [ -z "$holder" ]; then ok "port 127.0.0.1:$PORT free"
-elif [ "$holder" = "docker-proxy" ] && $SUDO docker ps --format '{{.Names}}' | grep -qx arbitrage-engine-1; then
-    ok "port $PORT used by arbitrage-engine-1"
-else ko "port $PORT already used by $holder"; fi
+for entry in $PORTS; do
+    port=${entry%%:*} service=${entry#*:}
+    holder=$(sudo ss -ltnpH "sport = :$port" 2>/dev/null | sed -n 's/.*users:(("\([^"]*\)".*/\1/p' | head -1)
+    if [ -z "$holder" ]; then ok "port 127.0.0.1:$port free ($service)"
+    elif [ "$holder" = "docker-proxy" ] && $SUDO docker ps --format '{{.Names}}' | grep -qx "arbitrage-$service-1"; then
+        ok "port $port used by arbitrage-$service-1"
+    else ko "port $port already used by $holder (needed by $service)"; fi
+done
 for u in "binance https://api.binance.com/api/v3/ping" \
          "okx https://www.okx.com/api/v5/public/time" \
          "bybit https://api.bybit.com/v5/market/time" \
@@ -93,20 +105,22 @@ cmd_sync() {
 }
 
 cmd_env_init() {
-    # Creates the remote .env (mode 600) from .env.example if it does not exist yet, with a
-    # random PostgreSQL password generated on the server. Then add a POSTGRES_PASSWORD to an
-    # existing .env that lacks one. Telegram values are filled in with `make vps-env-edit`.
+    # Creates the remote .env (mode 600) from .env.example if it does not exist yet, then
+    # generates on the server every password that is missing or empty (PostgreSQL, Grafana
+    # admin, Grafana read-only database role); existing values are kept and none is printed.
+    # Telegram values are filled in with `make vps-env-edit`. token_urlsafe never yields `$`.
     remote "if [ -f .env ]; then echo '.env already exists on the server'; else
         install -m 600 .env.example .env && echo 'created .env (edit it with: make vps-env-edit)'; fi
-        if ! grep -qE '^POSTGRES_PASSWORD=.+' .env; then
+        for name in POSTGRES_PASSWORD GRAFANA_ADMIN_PASSWORD GRAFANA_DB_PASSWORD; do
+            grep -qE \"^\$name=.+\" .env && continue
             password=\$(python3 -c 'import secrets; print(secrets.token_urlsafe(24))')
-            if grep -q '^POSTGRES_PASSWORD=' .env; then
-                sed -i \"s/^POSTGRES_PASSWORD=.*/POSTGRES_PASSWORD=\$password/\" .env
+            if grep -q \"^\$name=\" .env; then
+                sed -i \"s/^\$name=.*/\$name=\$password/\" .env
             else
-                printf '\\nPOSTGRES_PASSWORD=%s\\n' \"\$password\" >> .env
+                printf '\\n%s=%s\\n' \"\$name\" \"\$password\" >> .env
             fi
-            echo 'generated a random POSTGRES_PASSWORD in .env'
-        fi"
+            echo \"generated a random \$name in .env\"
+        done"
 }
 
 cmd_env_edit() { remote_tty "\${EDITOR:-nano} .env"; }
@@ -122,7 +136,8 @@ cmd_deploy() {
     cmd_sync
     require_env
     info "Building and starting the stack (revision $(revision))"
-    remote "$REMOTE_SUDO env GIT_REVISION=$(revision) docker compose up -d --build --remove-orphans"
+    remote "$REMOTE_SUDO env GIT_REVISION=$(revision) COMPOSE_PROFILES=$REMOTE_PROFILES \
+        docker compose up -d --build --remove-orphans"
     compose ps
 }
 
@@ -223,6 +238,126 @@ cmd_netcut() {
     remote "curl -sS -m 5 http://127.0.0.1:$ENGINE_PORT/health" | health_summary
 }
 
+# One-off engine container (latest synced code) with the server's recordings directory.
+# Runs as the SSH user so that the files it writes stay readable and removable over SSH.
+replay_tool() {
+    remote "mkdir -p data/recordings && $REMOTE_SUDO docker compose run --rm --no-deps \
+        --user \$(id -u):\$(id -g) -v \$PWD/data/recordings:/app/data/recordings \
+        engine python -m arbitrage.replay $*"
+}
+
+build_engine() {
+    cmd_sync
+    info "Building the engine image (revision $(revision))"
+    remote "$REMOTE_SUDO env GIT_REVISION=$(revision) docker compose build --quiet engine"
+}
+
+# A recording runs detached on the server (`docker compose run --detach`): losing the SSH
+# connection does not stop it. Container arbitrage-record-<name>, output
+# data/recordings/<name>.jsonl.gz, log and summary in data/recordings/<name>.log.
+cmd_record() {
+    build_engine
+    local name file log
+    name="$(date -u +%Y%m%dT%H%M%SZ)"
+    file="data/recordings/$name.jsonl.gz"
+    log="data/recordings/$name.log"
+    info "Starting the recorder on the server, detached from this terminal"
+    remote "mkdir -p data/recordings && $REMOTE_SUDO docker compose run --detach --rm --no-deps \
+        --name $RECORDER-$name --user \$(id -u):\$(id -g) \
+        -v \$PWD/data/recordings:/app/data/recordings engine \
+        sh -c 'exec python -m arbitrage.replay record --output $file \"\$@\" >$log 2>&1' \
+        record $* >/dev/null"
+    echo "  recording: $file (an SSH disconnection does not stop it)"
+    echo "  progress:  make vps-recordings"
+    echo "  stop now:  make vps-record-stop   (the file is closed properly)"
+}
+
+cmd_recordings() {
+    ssh "${SSH_OPTS[@]}" "$REMOTE_HOST" \
+        "cd ~/$REMOTE_DIR && SUDO='$REMOTE_SUDO' RECORDER='$RECORDER' bash -s" <<'EOF'
+set -u
+running=$($SUDO docker ps --filter "name=$RECORDER-" --format '{{.Names}}')
+shopt -s nullglob
+for container in $running; do  # started, file not created yet
+    name=${container#"$RECORDER-"}
+    [ -e "data/recordings/$name.jsonl.gz" ] || printf '%s  %6s  %s\n' "$name.jsonl.gz" - starting
+done
+files=(data/recordings/*.jsonl.gz)
+[ ${#files[@]} -gt 0 ] || [ -n "$running" ] || { echo "No recording yet."; exit 0; }
+for file in "${files[@]}"; do
+    name=$(basename "$file" .jsonl.gz)
+    log="data/recordings/$name.log"
+    size=$(du -h "$file" | cut -f1)
+    if grep -qx "$RECORDER-$name" <<<"$running"; then
+        state="recording, last write $(date -u -r "$file" +%H:%M:%S) UTC"
+    elif [ -f "$log" ] && grep -q '^Recorded ' "$log"; then
+        state=$(grep '^Recorded ' "$log" | tail -n 1)
+    elif [ -f "$log" ]; then
+        state="ended without its summary: see $log"
+    elif [ $(( $(date +%s) - $(date -r "$file" +%s) )) -lt 60 ]; then
+        state="being written by a recorder attached to a terminal (no log)"
+    else
+        state="recorded attached to a terminal (no log)"
+    fi
+    printf '%s  %6s  %s\n' "$name.jsonl.gz" "$size" "$state"
+done
+EOF
+}
+
+cmd_record_stop() {
+    info "Stopping the recorders running on the server"
+    remote "ids=\$($REMOTE_SUDO docker ps -q --filter name=$RECORDER-); \
+        if [ -n \"\$ids\" ]; then $REMOTE_SUDO docker stop -t 30 \$ids >/dev/null; \
+        echo '  stopped: each recording ends with its summary (make vps-recordings)'; \
+        else echo '  no recorder running'; fi"
+}
+
+cmd_replay() {
+    local file="${1:-}"
+    [ -n "$file" ] || { echo "usage: remote.sh replay FILE [options]" >&2; exit 2; }
+    shift
+    build_engine
+    info "Replaying $file on the server"
+    replay_tool replay "data/recordings/$(basename "$file")" "$@"
+}
+
+cmd_pull_recording() {
+    local file="${1:-}"
+    [ -n "$file" ] || { echo "usage: remote.sh pull-recording FILE" >&2; exit 2; }
+    mkdir -p "$ROOT/data/recordings"
+    rsync -az --progress -e "ssh ${SSH_OPTS[*]}" \
+        "$REMOTE_HOST:$REMOTE_DIR/data/recordings/$(basename "$file")" "$ROOT/data/recordings/"
+}
+
+cmd_grafana_check() {
+    # Run on the server with its python3 (stdlib only), against the deployed files.
+    remote "python3 - $*" < "$ROOT/scripts/grafana_check.py"
+}
+
+cmd_grafana_password() {
+    # Asks here (hidden, twice) for a new password of the Grafana `admin` user, then applies
+    # it on the server through Grafana's API and records it in the server .env. It only
+    # travels on the SSH channel's stdin: never in a command line, a log or the output.
+    local password confirm
+    IFS= read -rsp "New Grafana admin password (12+ characters): " password; echo
+    IFS= read -rsp "Repeat it: " confirm; echo
+    [ "$password" = "$confirm" ] || { echo "The two entries differ." >&2; exit 1; }
+    rsync -az -e "ssh ${SSH_OPTS[*]}" "$ROOT/scripts/grafana_check.py" \
+        "$ROOT/scripts/grafana_password.py" "$REMOTE_HOST:$REMOTE_DIR/scripts/"
+    printf '%s\n' "$password" | remote "python3 scripts/grafana_password.py"
+}
+
+cmd_tunnel() {
+    # Forwards Grafana and Prometheus to this machine (127.0.0.1 only) until Ctrl-C.
+    local grafana="${TUNNEL_GRAFANA_PORT:-13000}" prometheus="${TUNNEL_PROMETHEUS_PORT:-19090}"
+    info "Grafana:    http://127.0.0.1:$grafana  (user admin; choose its password with: make vps-grafana-password)"
+    info "Prometheus: http://127.0.0.1:$prometheus"
+    info "Ctrl-C to close the tunnel"
+    ssh -N "${SSH_OPTS[@]}" -o ExitOnForwardFailure=yes \
+        -L "127.0.0.1:$grafana:127.0.0.1:$GRAFANA_PORT" \
+        -L "127.0.0.1:$prometheus:127.0.0.1:$PROMETHEUS_PORT" "$REMOTE_HOST"
+}
+
 cmd_status() { compose ps; }
 cmd_logs() { compose "logs --tail=${TAIL:-200} ${FOLLOW:--f}"; }
 cmd_down() { compose down; }
@@ -230,35 +365,51 @@ cmd_restart() { compose "restart engine"; }
 cmd_ssh() { remote_tty "exec bash -l"; }
 
 usage() {
-    sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'
     echo "Commands: check sync env-init env-edit deploy test test-live bench telegram-test"
     echo "          telegram-chat-id db-shell db-summary health metrics report"
+    echo "          grafana-check grafana-password tunnel"
+    echo "          record [options] recordings record-stop replay FILE [options] pull-recording FILE"
     echo "          netcut [seconds] status logs down restart ssh"
 }
 
-command="${1:-}"
-shift || true
-case "$command" in
-    check) cmd_check ;;
-    sync) cmd_sync ;;
-    env-init) cmd_env_init ;;
-    env-edit) cmd_env_edit ;;
-    deploy) cmd_deploy ;;
-    test) cmd_test "$@" ;;
-    test-live) cmd_test_live "$@" ;;
-    bench) cmd_bench "$@" ;;
-    telegram-test) cmd_telegram_test ;;
-    telegram-chat-id) cmd_telegram_chat_id ;;
-    db-shell) cmd_db_shell ;;
-    db-summary) cmd_db_summary ;;
-    health) cmd_health ;;
-    metrics) cmd_metrics ;;
-    report) cmd_report ;;
-    netcut) cmd_netcut "$@" ;;
-    status) cmd_status ;;
-    logs) cmd_logs ;;
-    down) cmd_down ;;
-    restart) cmd_restart ;;
-    ssh) cmd_ssh ;;
-    *) usage; [ -z "$command" ] || exit 2 ;;
-esac
+# Bash reads a script while running it: the whole run is one parsed line (main, then
+# exit), so editing this file during a long command (tunnel, logs, test) is harmless.
+main() {
+    local command="${1:-}"
+    shift || true
+    case "$command" in
+        check) cmd_check ;;
+        sync) cmd_sync ;;
+        env-init) cmd_env_init ;;
+        env-edit) cmd_env_edit ;;
+        deploy) cmd_deploy ;;
+        test) cmd_test "$@" ;;
+        test-live) cmd_test_live "$@" ;;
+        bench) cmd_bench "$@" ;;
+        telegram-test) cmd_telegram_test ;;
+        telegram-chat-id) cmd_telegram_chat_id ;;
+        db-shell) cmd_db_shell ;;
+        db-summary) cmd_db_summary ;;
+        health) cmd_health ;;
+        metrics) cmd_metrics ;;
+        report) cmd_report ;;
+        netcut) cmd_netcut "$@" ;;
+        grafana-check) cmd_grafana_check "$@" ;;
+        grafana-password) cmd_grafana_password ;;
+        record) cmd_record "$@" ;;
+        recordings) cmd_recordings ;;
+        record-stop) cmd_record_stop ;;
+        replay) cmd_replay "$@" ;;
+        pull-recording) cmd_pull_recording "$@" ;;
+        tunnel) cmd_tunnel ;;
+        status) cmd_status ;;
+        logs) cmd_logs ;;
+        down) cmd_down ;;
+        restart) cmd_restart ;;
+        ssh) cmd_ssh ;;
+        *) usage; [ -z "$command" ] || exit 2 ;;
+    esac
+}
+
+main "$@"; exit $?

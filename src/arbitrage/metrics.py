@@ -106,6 +106,11 @@ class Metrics:
             ["symbol", "buy_exchange", "sell_exchange"],
             registry=r,
         )
+        self.detection_threshold = Gauge(
+            "arb_detection_min_net_profit_bps",
+            "Net spread threshold in force (detection.min_net_profit_bps).",
+            registry=r,
+        )
         self.opportunities_open = Gauge(
             "arb_opportunities_open", "Opportunities currently open (persisted).", registry=r
         )

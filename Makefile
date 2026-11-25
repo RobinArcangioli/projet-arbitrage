@@ -2,12 +2,14 @@ SHELL := /bin/bash
 .DEFAULT_GOAL := help
 
 COMPOSE := docker compose
+# Every profile, so that `down` and `ps` also cover Prometheus and Grafana.
+COMPOSE_ALL := $(COMPOSE) --profile monitoring
 ENGINE_HTTP_PORT ?= $(shell grep -E '^ENGINE_HTTP_PORT=' .env 2>/dev/null | cut -d= -f2)
 ENGINE_HTTP_PORT := $(or $(ENGINE_HTTP_PORT),8100)
 
 .PHONY: help
 help: ## List available targets
-	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-14s\033[0m %s\n", $$1, $$2}'
+	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-18s\033[0m %s\n", $$1, $$2}'
 
 # ---- local development (uv) ----------------------------------------------------------
 
@@ -45,6 +47,18 @@ ci: ## Local CI: lint, format check, type check, offline tests
 bench: ## Detection engine time per book update (target < 1 ms)
 	uv run python scripts/engine_benchmark.py
 
+.PHONY: dashboards
+dashboards: ## Regenerate the Grafana dashboards (monitoring/grafana/dashboards/*.json)
+	uv run python -m arbitrage.monitoring.dashboards
+
+.PHONY: record
+record: ## Record raw market data here (ARGS="--duration 10m --assets BTC")
+	uv run python scripts/record.py $(ARGS)
+
+.PHONY: replay
+replay: ## Backtest a recording (FILE=data/recordings/x.jsonl.gz ARGS="--thresholds 10 30")
+	uv run python scripts/replay.py $(FILE) $(ARGS)
+
 .PHONY: run
 run: .env ## Run the engine on the host (without Docker)
 	uv run python -m arbitrage
@@ -60,20 +74,28 @@ build: ## Build the engine image
 	$(COMPOSE) build
 
 .PHONY: up
-up: .env ## Build and start the stack in the background
+up: .env ## Build and start the engine and PostgreSQL in the background
 	$(COMPOSE) up -d --build
 
+.PHONY: up-monitoring
+up-monitoring: .env ## Same, plus Prometheus and Grafana (profile monitoring)
+	$(COMPOSE_ALL) up -d --build
+
 .PHONY: down
-down: ## Stop and remove the stack (named volumes are kept)
-	$(COMPOSE) down
+down: ## Stop and remove the stack, monitoring included (named volumes are kept)
+	$(COMPOSE_ALL) down
 
 .PHONY: logs
 logs: ## Follow the logs of all services
-	$(COMPOSE) logs -f --tail=200
+	$(COMPOSE_ALL) logs -f --tail=200
 
 .PHONY: ps
 ps: ## Show service status (including health)
-	$(COMPOSE) ps
+	$(COMPOSE_ALL) ps
+
+.PHONY: monitoring-check
+monitoring-check: .env ## Check Prometheus targets, Grafana and every dashboard query
+	python3 scripts/grafana_check.py
 
 .PHONY: health
 health: ## Query the engine /health endpoint
@@ -106,7 +128,9 @@ REMOTE := scripts/remote.sh
 
 .PHONY: vps-check vps-env-init vps-env-edit vps-sync vps-deploy vps-test vps-test-live vps-bench \
 	vps-telegram-test vps-telegram-chat-id vps-db-shell vps-db-summary \
-	vps-health vps-metrics vps-report vps-netcut vps-ps vps-logs vps-restart vps-down vps-ssh
+	vps-health vps-metrics vps-report vps-netcut vps-ps vps-logs vps-restart vps-down vps-ssh \
+	vps-grafana-check vps-grafana-password vps-tunnel \
+	vps-record vps-recordings vps-record-stop vps-replay vps-pull-recording
 vps-check: ## VPS: check prerequisites (docker, NTP, disk, port, exchanges)
 	@$(REMOTE) check
 vps-env-init: ## VPS: create the server .env from .env.example (once)
@@ -137,6 +161,22 @@ vps-metrics: ## VPS: engine arb_* metrics
 	@$(REMOTE) metrics
 vps-report: ## VPS: latency, book update intervals, engine time, spreads, opportunities
 	@$(REMOTE) report
+vps-grafana-check: ## VPS: Prometheus targets, Grafana data sources, every dashboard query
+	@$(REMOTE) grafana-check
+vps-grafana-password: ## VPS: choose the Grafana admin password (asked here, hidden)
+	@$(REMOTE) grafana-password
+vps-tunnel: ## VPS: open Grafana (127.0.0.1:13000) and Prometheus (:19090) here, via SSH
+	@$(REMOTE) tunnel
+vps-record: ## VPS: record on the server, detached from SSH (DURATION=10m, ARGS="--assets BTC")
+	@$(REMOTE) record --duration $(or $(DURATION),60) $(ARGS)
+vps-recordings: ## VPS: list the recordings on the server, with the ones in progress
+	@$(REMOTE) recordings
+vps-record-stop: ## VPS: stop the recordings in progress now (files closed properly)
+	@$(REMOTE) record-stop
+vps-replay: ## VPS: backtest a server recording (FILE=name ARGS="--thresholds 10 30 0.3%")
+	@$(REMOTE) replay $(FILE) $(ARGS)
+vps-pull-recording: ## VPS: copy a server recording into data/recordings/ (FILE=name)
+	@$(REMOTE) pull-recording $(FILE)
 vps-netcut: ## VPS: simulate a network outage of the engine (OUTAGE_S=30)
 	@$(REMOTE) netcut $(or $(OUTAGE_S),30)
 vps-ps: ## VPS: service status

@@ -12,7 +12,7 @@ of the key says how many were not alerted.
 from __future__ import annotations
 
 from arbitrage.alerts import messages
-from arbitrage.alerts.sender import TelegramSender
+from arbitrage.alerts.sender import AlertQueue
 from arbitrage.clock import NS_PER_S, Clock
 from arbitrage.config import TelegramSection
 from arbitrage.engine.types import CloseReason, OpportunityClosed, OpportunityKey, OpportunityOpened
@@ -24,7 +24,7 @@ class OpportunityAlerts:
 
     def __init__(
         self,
-        sender: TelegramSender,
+        sender: AlertQueue,
         settings: TelegramSection,
         clock: Clock,
         metrics: Metrics | None = None,

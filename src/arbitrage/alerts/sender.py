@@ -23,7 +23,7 @@ import asyncio
 from collections import deque
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Protocol
 
 from arbitrage.alerts.telegram import (
     TelegramApi,
@@ -48,6 +48,12 @@ class _Message:
     text: str
     kind: str  # opportunity_open, opportunity_close, system, test
     enqueued_mono_ns: int
+
+
+class AlertQueue(Protocol):
+    """Where alert texts are submitted: the Telegram sender, or a replay's collector."""
+
+    def submit(self, text: str, kind: str) -> bool: ...
 
 
 class TelegramSender:

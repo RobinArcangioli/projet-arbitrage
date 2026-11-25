@@ -1,6 +1,8 @@
 # Stack run on the test server (OVH VPS, see scripts/remote.sh) or locally.
-# Every published port is bound to 127.0.0.1 only.
-# Milestone 5 adds `prometheus` and `grafana` (profile `monitoring`).
+# Every published port is bound to 127.0.0.1 only. Values come from .env (.env.example).
+#
+#   docker compose up -d                          engine + postgres
+#   docker compose --profile monitoring up -d     + prometheus, grafana (and grafana-db-init)
 name: arbitrage
 
 x-logging: &default-logging
@@ -17,12 +19,14 @@ services:
         GIT_REVISION: ${GIT_REVISION:-unknown}
     image: arbitrage-engine:local
     restart: unless-stopped
-    env_file:
-      - path: .env
-        required: true
     environment:
       TZ: UTC
       ARB_CONFIG_PATH: /app/config/config.yaml
+      # Only the engine's own secrets (not Grafana's). The engine refuses to start without
+      # them, with an explicit message.
+      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
+      TELEGRAM_CHAT_ID: ${TELEGRAM_CHAT_ID:-}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-}
     volumes:
       # Configuration is mounted read-only: edit config/ and restart, no rebuild needed.
       - ./config:/app/config:ro
@@ -64,9 +68,104 @@ services:
     stop_grace_period: 30s
     logging: *default-logging
 
+  # ---- profile `monitoring` ------------------------------------------------------------
+
+  prometheus:
+    # https://prometheus.io/docs/prometheus/latest/installation/#using-docker
+    image: prom/prometheus:v3.15.1
+    profiles: [monitoring]
+    restart: unless-stopped
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      # Whichever limit is reached first applies
+      # (https://prometheus.io/docs/prometheus/latest/storage/#operational-aspects).
+      - --storage.tsdb.retention.time=${PROMETHEUS_RETENTION_TIME:-15d}
+      - --storage.tsdb.retention.size=${PROMETHEUS_RETENTION_SIZE:-2GB}
+    environment:
+      TZ: UTC
+    volumes:
+      - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus-data:/prometheus
+    ports:
+      - "127.0.0.1:${PROMETHEUS_HOST_PORT:-9090}:9090"
+    networks:
+      - backend
+    logging: *default-logging
+
+  # One-shot: creates or updates the read-only database role used by Grafana.
+  grafana-db-init:
+    image: postgres:16-alpine
+    profiles: [monitoring]
+    restart: "no"
+    environment:
+      PGHOST: postgres
+      PGDATABASE: arbitrage
+      PGUSER: arbitrage
+      PGPASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      GRAFANA_DB_PASSWORD: ${GRAFANA_DB_PASSWORD:-}
+      GRAFANA_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-}
+    volumes:
+      - ./monitoring/postgres/grafana-reader.sql:/grafana-reader.sql:ro
+    # Grafana starts only if this succeeds: never with an empty (default) admin password.
+    command:
+      - sh
+      - -c
+      - >-
+        [ -n "$$GRAFANA_ADMIN_PASSWORD" ] && [ -n "$$GRAFANA_DB_PASSWORD" ]
+        || { echo "set GRAFANA_ADMIN_PASSWORD and GRAFANA_DB_PASSWORD in .env" >&2; exit 1; };
+        exec psql --quiet --no-psqlrc --file=/grafana-reader.sql
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - backend
+    logging: *default-logging
+
+  grafana:
+    image: grafana/grafana:13.3.1
+    profiles: [monitoring]
+    restart: unless-stopped
+    environment:
+      TZ: UTC
+      # https://grafana.com/docs/grafana/latest/setup-grafana/configure-grafana/
+      # (GF_<SECTION>_<KEY>). The admin password is applied on the first start only.
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: "false"
+      GF_NEWS_NEWS_FEED_ENABLED: "false"
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /etc/grafana/dashboards/arbitrage-live.json
+      # Read by the PostgreSQL data source provisioning file.
+      GRAFANA_DB_PASSWORD: ${GRAFANA_DB_PASSWORD:-}
+    volumes:
+      # Only these two folders: the image's other provisioning folders (plugins, alerting)
+      # stay in place.
+      - ./monitoring/grafana/provisioning/datasources:/etc/grafana/provisioning/datasources:ro
+      - ./monitoring/grafana/provisioning/dashboards:/etc/grafana/provisioning/dashboards:ro
+      - ./monitoring/grafana/dashboards:/etc/grafana/dashboards:ro
+      - grafana-data:/var/lib/grafana
+    ports:
+      - "127.0.0.1:${GRAFANA_HOST_PORT:-3000}:3000"
+    depends_on:
+      grafana-db-init:
+        condition: service_completed_successfully
+      prometheus:
+        condition: service_started
+    networks:
+      - backend
+    logging: *default-logging
+
 volumes:
   postgres-data:
     name: arbitrage-postgres-data
+  prometheus-data:
+    name: arbitrage-prometheus-data
+  grafana-data:
+    name: arbitrage-grafana-data
 
 networks:
   backend:

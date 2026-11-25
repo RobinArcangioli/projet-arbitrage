@@ -1,6 +1,7 @@
 """PostgreSQL storage against a real server: migrations, rows, daily partitions, retention,
 rejected rows, a lost connection, the summary views, and the end-to-end scenario (one
-opportunity: exactly one row and two Telegram messages).
+opportunity: exactly one row and two Telegram messages), also replayed from a real
+recording.
 
 Needs ``ARB_TEST_DATABASE_URL`` (a role allowed to create databases); ``make vps-test``
 starts a throwaway PostgreSQL for it. Every test gets a fresh database.
@@ -12,10 +13,12 @@ import asyncio
 import contextlib
 import dataclasses
 import os
+import re
 import uuid
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 from decimal import Decimal
+from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -30,6 +33,8 @@ from arbitrage.storage.migrate import apply_migrations
 from arbitrage.storage.records import utc_datetime
 from arbitrage.storage.writer import ConnectFn, StorageWriter
 from tests.helpers import FakeTime, wait_until
+from tests.integration.test_replay import run_scenario
+from tests.unit.test_dashboards import sql_queries
 from tests.unit.test_detector import KEY, REVERSE
 from tests.unit.test_storage import Pipeline, check_alerts
 
@@ -134,6 +139,41 @@ async def test_migrations_are_applied_once(dsn: str) -> None:
             assert await conn.fetchval("SELECT to_regclass($1) IS NOT NULL", relation), relation
     finally:
         await conn.close()
+
+
+async def test_replayed_scenario_gives_exactly_one_row_and_two_messages(
+    dsn: str, tmp_path: Path
+) -> None:
+    """The known scenario of ``test_replay.py`` (Binance BTC prices raised by 2 % in a real
+    recording), with the database: its two Telegram messages are checked there."""
+    result = await run_scenario(tmp_path, database=connector(dsn))
+    (closed,) = result.runs[0].collector.closed
+    rows = await fetch(
+        dsn,
+        "SELECT symbol, buy_exchange, sell_exchange, close_reason, lower(net_bps_range),"
+        " upper(net_bps_range), started_at, ended_at FROM opportunities",
+    )
+    assert rows == [
+        (
+            "BTC/USDT",
+            "okx",
+            "binance",
+            "shutdown",
+            D(10),
+            closed.max_net_bps,
+            utc_datetime(closed.started_utc_ns),
+            utc_datetime(closed.ended_utc_ns),
+        )
+    ]
+    events = await fetch(
+        dsn, "SELECT exchange, kind, coalesce(reason, '') FROM connector_events ORDER BY id"
+    )
+    assert sorted(events) == [
+        ("binance", "connected", ""),
+        ("binance", "disconnected", "stopped"),
+        ("okx", "connected", ""),
+        ("okx", "disconnected", "stopped"),
+    ]
 
 
 async def test_one_opportunity_gives_exactly_one_row_and_two_messages(dsn: str) -> None:
@@ -310,3 +350,49 @@ async def test_summary_views(dsn: str) -> None:
         "SELECT asset, bucket_from_bps, opportunities"
         " FROM opportunity_max_net_bps_distribution ORDER BY asset",
     ) == [("BTC", D(125), 2), ("ETH", D(125), 1)]
+
+
+def expand_grafana_macros(raw_sql: str) -> str:
+    """The Grafana PostgreSQL macros used by the dashboards, expanded for the last 24 hours
+    (https://grafana.com/docs/grafana/latest/datasources/postgres/query-editor/#macros),
+    and the dashboard variables at sample values."""
+    text = re.sub(
+        r"\$__timeFilter\((\w+)\)", r"\1 BETWEEN now() - interval '24 hours' AND now()", raw_sql
+    )
+    text = re.sub(
+        r"\$__timeGroupAlias\((\w+), *(?:'[^']+'|\$__interval)\)",
+        r"date_trunc('minute', \1) AS time",
+        text,
+    )
+    text = text.replace("$symbol", "'BTC/USDT', 'ETH/USDT'").replace("$threshold_bps", "10")
+    assert "$" not in text, text
+    return text
+
+
+async def test_dashboard_queries_run_on_the_schema(dsn: str) -> None:
+    pipeline = Pipeline(connector(dsn))
+    now_ns = int(datetime.now(UTC).timestamp()) * NS_PER_S
+    pipeline.writer.add_spread_samples(now_ns, [(KEY, D("12.5")), (REVERSE, None)])
+    pipeline.writer.on_connector_event(
+        ConnectorEvent(ConnectorEventKind.DISCONNECTED, "okx", at_utc_ns=now_ns)
+    )
+    closed = pipeline.open_and_close()
+    # Recent, so that the 24-hour filters keep it.
+    offset = now_ns - closed.started_utc_ns
+    pipeline.writer.on_opportunity_closed(
+        dataclasses.replace(
+            closed,
+            started_utc_ns=closed.started_utc_ns + offset,
+            ended_utc_ns=closed.ended_utc_ns + offset,
+        )
+    )
+    async with running(pipeline.writer):
+        await written(pipeline.writer, opportunities=2, spread_samples=2, connector_events=1)
+    conn = await asyncpg.connect(dsn)
+    try:
+        for title, raw_sql in sql_queries():
+            async with conn.transaction(readonly=True):
+                rows = await conn.fetch(expand_grafana_macros(raw_sql))
+            assert rows, title
+    finally:
+        await conn.close()

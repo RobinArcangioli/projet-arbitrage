@@ -25,6 +25,9 @@ RUN uv sync --frozen
 COPY config ./config
 COPY tests ./tests
 COPY scripts ./scripts
+# Read by the dashboard tests (data sources, home dashboard); not in the runtime image.
+COPY monitoring ./monitoring
+COPY docker-compose.yml ./
 CMD ["scripts/ci.sh"]
 
 # ---- runtime stage (default target): slim image, non-root user -----------------------

@@ -63,6 +63,7 @@ class Application:
         )
         self.metrics = Metrics()
         self.metrics.register_book_state(self.store, self.clock)
+        self.metrics.detection_threshold.set(float(config.detection.min_net_profit_bps))
         self.markets = MarketRegistry()
 
         telegram = config.alerts.telegram

@@ -1,0 +1,40 @@
+# Grafana data sources, provisioned at startup.
+# Format: https://grafana.com/docs/grafana/latest/administration/provisioning/#data-sources
+# `$GRAFANA_DB_PASSWORD` is read from the container environment (set from .env).
+apiVersion: 1
+
+prune: true
+
+datasources:
+  - name: Prometheus
+    uid: prometheus
+    type: prometheus
+    access: proxy
+    url: http://prometheus:9090
+    isDefault: true
+    editable: false
+    jsonData:
+      httpMethod: POST
+      prometheusType: Prometheus
+      # Same as scrape_interval in monitoring/prometheus.yml.
+      timeInterval: 5s
+
+  # https://grafana.com/docs/grafana/latest/datasources/postgres/configure/
+  - name: PostgreSQL
+    uid: postgres
+    type: grafana-postgresql-datasource
+    access: proxy
+    url: postgres:5432
+    # Read-only role (monitoring/postgres/grafana-reader.sql).
+    user: grafana_reader
+    editable: false
+    secureJsonData:
+      password: $GRAFANA_DB_PASSWORD
+    jsonData:
+      database: arbitrage
+      sslmode: disable  # internal Docker network only
+      postgresVersion: 1600
+      timescaledb: false
+      maxOpenConns: 5
+      maxIdleConns: 2
+      connMaxLifetime: 14400

@@ -332,3 +332,143 @@ Otherwise it is `stale` and excluded. The rule is implemented once in
 
   `make db-summary` / `make vps-db-summary` prints them with the recent samples, the
   connector events and the disk usage.
+
+## D15 — Monitoring with Prometheus and Grafana (2026-11-25)
+
+*Refines specification §6.7 and §8.*
+
+- **Services.** `prometheus` (v3.15.1) and `grafana` (13.3.1) are in the compose profile
+  `monitoring`:
+  - locally, `make up-monitoring` starts them;
+  - the VPS enables that profile by default (`REMOTE_PROFILES=monitoring` in
+    `scripts/remote.sh`).
+
+  Both publish on `127.0.0.1` only (`GRAFANA_HOST_PORT`, `PROMETHEUS_HOST_PORT`). From
+  the development machine, `make vps-tunnel` forwards them over SSH to `127.0.0.1:13000`
+  (Grafana) and `127.0.0.1:19090` (Prometheus). No port is opened on the server.
+- **Prometheus.**
+  - It scrapes the engine every 5 s; Grafana's data source uses the same interval.
+  - It keeps 15 days or 2 GB, whichever limit comes first (`PROMETHEUS_RETENTION_*`).
+  - Measured volume: about 700 series, about 20 MB a day.
+- **Grafana access.**
+  - Only the `admin` user exists; sign-up, anonymous access, analytics and update checks
+    are off.
+  - `GRAFANA_ADMIN_PASSWORD` is applied by Grafana on its first start only.
+  - `make vps-grafana-password` changes the password later. It asks for the new password
+    twice, hidden, and sets it through Grafana's API (`PUT /api/user/password`). It then
+    rewrites the server `.env`. Nothing is printed.
+- **Database access.** Grafana reads PostgreSQL as `grafana_reader`, a role with `SELECT`
+  only on the history tables and views. The one-shot service `grafana-db-init` creates
+  it and resets its password (`GRAFANA_DB_PASSWORD`) at every start of the profile.
+- **Dashboards in code.** `src/arbitrage/monitoring/dashboards.py` generates the two
+  dashboards (`make dashboards`). The JSON files in `monitoring/grafana/dashboards/` are
+  provisioned read-only:
+  - *Arbitrage — live* (Prometheus): exchanges and books, latency, book age,
+    reconnections, best net spreads, engine time, opportunities, Telegram, database;
+  - *Arbitrage — history* (PostgreSQL): opportunities over the time range, summary per
+    asset and pair, distribution of the max net spread, net spread samples, time above
+    the threshold, connector events.
+
+  The tests check that:
+  - the committed JSON matches the code;
+  - every PromQL query uses metrics the engine exposes;
+  - every SQL query runs on the real schema (database test).
+
+  `make vps-grafana-check` runs every panel query through Grafana's API
+  (`POST /api/ds/query`) on the deployed stack. It also checks the Prometheus targets and
+  the health of the data sources.
+- The engine exposes the threshold in force (`arb_detection_min_net_profit_bps`), drawn
+  on the spread panels.
+
+## D16 — Recording, replay and backtest (2026-11-25)
+
+*Refines specification §6.8, §8 and §9.*
+
+- **What is recorded.** `scripts/record.py` (`make record`, `make vps-record`) runs the
+  production connectors and writes, in order, to one gzip JSON Lines file
+  (`data/recordings/<UTC time>.jsonl.gz`):
+  - every WebSocket frame as ccxt decoded it, before any parsing;
+  - the markets and REST order book snapshots ccxt loaded (Binance and MEXC
+    synchronisation);
+  - the session boundaries;
+  - a fingerprint of every book the connector produced (BLAKE2b, 8 bytes, of the price
+    levels);
+  - the connector events.
+
+  The format is versioned (`format: 1`) and described in
+  `src/arbitrage/replay/recording.py`. The recorder sends no alert and writes nothing to
+  the database.
+  - Size: about 65 to 75 kB per second for 6 exchanges × 3 symbols, about 250 MB an
+    hour.
+  - On the server, the recorder runs detached (`docker compose run --detach`, container
+    `arbitrage-record-<name>`): an SSH disconnection does not stop it.
+    - `make vps-recordings` lists the recordings in progress.
+    - `make vps-record-stop` ends them early (SIGTERM: the file is closed with its
+      footer).
+    - The log and the summary are in `data/recordings/<name>.log`.
+  - A recording cut short (recorder killed) is read up to its last complete line.
+  - There is no continuous recording: recordings are made on demand (user decision,
+    2026-11-25).
+- **Replay.** `scripts/replay.py` runs the production classes with no network:
+  - the same ccxt classes, connector, dispatcher, book store and detection engine;
+  - a mixin gives the ccxt instances replay clients. Each recorded frame goes to ccxt's
+    own entry point (`route_message`), so book reconstruction and sequence checks are
+    ccxt's, unchanged;
+  - the recorded markets and snapshots are returned when the replay reaches the time
+    they were received.
+
+  A replay clock follows the recorded times. The engines are ticked every 50 ms of
+  replayed time, and the connectors' backoff waits on that clock.
+
+  Sessions follow the recording:
+  - a session that ended live ends in the replay as a lost connection;
+  - the recorder's own stop (`stopped`) does not end a session;
+  - a restart that happens only in the replay reads the rest of the same recorded
+    session.
+
+  The replay is deterministic for a given recording and code. Speed: `--speed 0` (as fast
+  as possible, the default) or N times real time.
+- **Book verification.** Each live book must appear, in order, among the books the
+  replay rebuilds. The live connector may skip intermediate states, so the replayed
+  sequence may be longer. The report shows `Books: n/n rebuilt identical`. `replay` exits
+  with code 1 otherwise, which also detects a ccxt upgrade that parses the same frames
+  differently.
+- **Backtest.** The replay is a detection backtest. `--thresholds 10 30 0.3%` compares
+  several values of `min_net_profit_bps` in one pass, one engine per threshold on the
+  shared books. An evaluation does not depend on the threshold, so engines reuse each
+  other's evaluation for the same books at the same instant (`SharedEvaluations`).
+
+  The report gives, per threshold and per pair:
+  - opportunities, per hour, time open, median and longest duration, best net spread;
+  - profit at opening, at the reference size and at the maximum profitable size;
+  - the alerts that would have been sent;
+  - the best net spread observed per pair, whatever the threshold;
+  - the replay's own checks (frames, books, connector incidents).
+
+  `--json FILE` writes the report as JSON. Profits are theoretical: no execution latency,
+  liquidity taken by others, balances or transfers.
+- **Side effects off by default.** Alerts are only counted. With `--telegram`, the first
+  threshold's alerts go to Telegram, each prefixed with `REPLAY · `. Only the tests write
+  a replay to a database.
+- **Limits.**
+  - Timeouts the connectors measure with `asyncio.wait_for` (initial sync, book silence)
+    run on real time. A fast replay therefore never triggers them; recorded
+    disconnections are replayed from the session records instead.
+  - The 1 Hz spread samples are not produced by a replay.
+  - Measured speed for 6 exchanges × 3 symbols:
+    - on the development machine, about 3 times real time with one threshold and about
+      2.7 times with four;
+    - on the VPS (2 vCPUs shared with the live engine), about real time.
+
+    The cost is CPU: book conversion and pair evaluation, the same work as live. Long
+    recordings are better pulled (`make vps-pull-recording`) and replayed locally, which
+    is offline and opens no port.
+  - `min_net_profit_usdt` also applies. At the reference size it requires a net spread
+    of about 10 bps (5 USDT on 5,000 USDT), so lower thresholds give the same
+    opportunities. The report says so.
+- **Tests.** `tests/fixtures/recording_6x3_20s.jsonl.gz` (20 s recorded on the VPS)
+  checks that:
+  - every live book is rebuilt identically;
+  - a removed Binance update is a sequence gap that resyncs the book;
+  - with Binance BTC prices raised by 2 %, the replay gives exactly one opportunity, two
+    Telegram messages and one database row.

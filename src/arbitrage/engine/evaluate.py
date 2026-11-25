@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from decimal import Decimal
+from typing import Protocol
 
 from arbitrage.engine.book_math import amount_for_notional, fill_amount
 from arbitrage.engine.constraints import below_minimum, common_amount
@@ -17,6 +18,24 @@ class SizeSettings:
     reference_trade_size_usdt: Decimal
     max_trade_size_usdt: Decimal
     rebalancing_cost_bps: Decimal
+
+
+class PairEvaluator(Protocol):
+    """Signature of ``evaluate_pair``; the replay shares evaluations between engines."""
+
+    def __call__(
+        self,
+        *,
+        buy_book: OrderBook,
+        sell_book: OrderBook,
+        buy_spec: MarketSpec,
+        sell_spec: MarketSpec,
+        buy_fee_rate: Decimal,
+        sell_fee_rate: Decimal,
+        sizes: SizeSettings,
+        now_mono_ns: int,
+        now_utc_ns: int,
+    ) -> PairEvaluation | Unavailable: ...
 
 
 def evaluate_pair(

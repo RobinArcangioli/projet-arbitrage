@@ -6,13 +6,14 @@ real depth of the books. **It never places orders and uses no private API key.**
 USDT is the single reference currency: every amount is expressed in USDT
 (see [docs/DECISIONS.md](docs/DECISIONS.md)).
 
-> Status: **milestone 4 (Telegram and history)**: live `BTC/ETH/SOL-USDT` books on
+> Status: **milestone 5 (observability and tools)**: live `BTC/ETH/SOL-USDT` books on
 > Binance, OKX, Bybit, Phemex, MEXC and Bitfinex, detection of opportunities net of fees
 > (VWAP over the real depth, maximum profitable size, lifecycle `[threshold : max]` +
 > duration). Each opportunity sends a Telegram alert when it opens and when it closes
 > (anti-spam, Telegram rate limits), along with system alerts. Opportunities, net spread
 > samples (1 Hz) and connector events are recorded in PostgreSQL, with summary views.
-> Grafana arrives in milestone 5.
+> Prometheus and Grafana dashboards (live and history). Raw market data can be recorded
+> and replayed offline as a detection backtest comparing several thresholds.
 
 ## Requirements
 
@@ -47,6 +48,14 @@ make vps-telegram-chat-id  # list the chats that wrote to the bot, with their id
 make vps-telegram-test     # send a Telegram test message with the server .env
 make vps-db-summary  # opportunities, samples, connector events and disk usage in the database
 make vps-db-shell    # psql on the history database
+make vps-tunnel      # Grafana on 127.0.0.1:13000 and Prometheus on :19090, here, via SSH
+make vps-grafana-password  # choose the Grafana admin password (asked here, hidden)
+make vps-grafana-check     # Prometheus targets, Grafana data sources, every dashboard query
+make vps-record DURATION=10m   # record raw market data on the server, detached from SSH
+make vps-recordings  # list the recordings on the server, with the ones in progress
+make vps-record-stop # stop the recordings in progress now (files closed properly)
+make vps-replay FILE=<name> ARGS="--thresholds 10 30 0.3%"   # backtest a server recording
+make vps-pull-recording FILE=<name>   # copy a server recording into data/recordings/
 make vps-restart     # restart the engine (reloads config/)
 make vps-down        # stop and remove the stack
 make vps-ssh         # shell in the project directory on the server
@@ -63,6 +72,8 @@ make vps-ssh         # shell in the project directory on the server
   `/health` and in the `arb_build_info` metric.
 - `vps-test` also starts a throwaway PostgreSQL (in memory) for the database tests, and
   removes it afterwards.
+- The server stack includes Prometheus and Grafana (compose profile `monitoring`; set
+  `REMOTE_PROFILES=` to leave them out).
 
 ## Quick start (local Docker)
 
@@ -80,7 +91,8 @@ make down
 
 The stack has two services: `engine` and `postgres` (PostgreSQL 16, data in the
 `arbitrage-postgres-data` volume). The engine refuses to start if `TELEGRAM_BOT_TOKEN`,
-`TELEGRAM_CHAT_ID` or `POSTGRES_PASSWORD` is missing.
+`TELEGRAM_CHAT_ID` or `POSTGRES_PASSWORD` is missing. `make up-monitoring` also starts
+Prometheus and Grafana (they need `GRAFANA_ADMIN_PASSWORD` and `GRAFANA_DB_PASSWORD`).
 
 Endpoints (bound to `127.0.0.1` only):
 
@@ -89,8 +101,11 @@ Endpoints (bound to `127.0.0.1` only):
 | `http://127.0.0.1:8100/health` | `ok` / `starting` / `degraded` / `down` (HTTP 503), per-book state |
 | `http://127.0.0.1:8100/metrics` | Prometheus metrics |
 | `127.0.0.1:5432` | PostgreSQL (`arbitrage` database and user) |
+| `http://127.0.0.1:3000` | Grafana (profile `monitoring`) |
+| `http://127.0.0.1:9090` | Prometheus (profile `monitoring`) |
 
-The host ports can be changed with `ENGINE_HTTP_PORT` and `POSTGRES_HOST_PORT` in `.env`.
+The host ports can be changed with `ENGINE_HTTP_PORT`, `POSTGRES_HOST_PORT`,
+`GRAFANA_HOST_PORT` and `PROMETHEUS_HOST_PORT` in `.env`.
 `/health` also reports the Telegram queue (`telegram`) and the database writer
 (`storage`: connected, buffered and written rows, last error).
 
@@ -190,6 +205,81 @@ Metrics:
 - `arb_storage_rows_written_total{table}`
 - `arb_storage_rows_dropped_total{table,reason}`
 
+## Monitoring (Prometheus and Grafana)
+
+On the VPS, open the web interfaces through an SSH tunnel, then browse
+`http://127.0.0.1:13000` (Grafana, user `admin`) and `http://127.0.0.1:19090`
+(Prometheus):
+
+```bash
+make vps-tunnel            # keeps running; Ctrl-C closes the tunnel
+make vps-grafana-password  # set or change the Grafana admin password (hidden prompt)
+make vps-grafana-check     # every target up, every data source healthy, every panel query OK
+```
+
+| Dashboard | Source | Content |
+|---|---|---|
+| Arbitrage — live (home) | Prometheus | exchanges connected, valid books, latency, book age, reconnections and resyncs, best net spread per symbol and per pair, engine time, opportunities, Telegram, database |
+| Arbitrage — history | PostgreSQL | opportunities in the time range (count, durations, max net spread, per hour, distribution, summary per pair, latest), net spread samples, time above the threshold, connector events |
+
+The dashboards are generated by `src/arbitrage/monitoring/dashboards.py`: change the code,
+then run `make dashboards` (the tests fail when the committed JSON is out of date).
+Grafana reads PostgreSQL as the read-only role `grafana_reader`. Prometheus keeps 15
+days or 2 GB (`PROMETHEUS_RETENTION_TIME`, `PROMETHEUS_RETENTION_SIZE`). Design:
+[docs/DECISIONS.md](docs/DECISIONS.md) D15.
+
+## Recording, replay and backtest
+
+A recording holds the raw WebSocket frames, the REST snapshots and the markets of a
+period, about 250 MB an hour for 6 exchanges × 3 symbols. A replay feeds them, with no
+network, through the same connectors and detection engine. It checks that every book of
+the live run is rebuilt identically, then reports what each threshold would have
+detected:
+
+```bash
+make vps-record DURATION=30m             # on the server, into ~/arbitrage/data/recordings/
+make vps-recordings                      # list them; "recording" while in progress
+make vps-record-stop                     # end the recordings in progress early
+make vps-replay FILE=20261125T145423Z.jsonl.gz ARGS="--thresholds 10 30 0.3%"
+make vps-pull-recording FILE=20261125T145423Z.jsonl.gz   # or replay it here:
+make replay FILE=data/recordings/20261125T145423Z.jsonl.gz ARGS="--thresholds 10 30"
+```
+
+Replay options (`ARGS`):
+
+| Option | Effect |
+|---|---|
+| `--thresholds 10 30 0.3%` | thresholds to compare, in bps or percent (default: `min_net_profit_bps`) |
+| `--exchanges binance okx`, `--symbols BTC/USDT` | replay a subset of the recording |
+| `--speed 0` | as fast as possible (default); `1` = real time, `10` = 10 times faster |
+| `--telegram` | send the first threshold's alerts to Telegram, prefixed `REPLAY ·` (off by default; needs `TELEGRAM_*` in the environment, as in the server `.env`) |
+| `--json report.json` | also write the report as JSON |
+| `--pairs 10` | pairs listed per threshold |
+
+Recording options: `--duration 10m`, `--exchanges ...`, `--assets BTC ETH`. On the
+server, the recorder runs detached (`docker compose run --detach`): closing the terminal
+or losing the SSH connection does not stop it. Its log and final summary are in
+`data/recordings/<name>.log`.
+
+The report gives, per threshold and per pair:
+- opportunities, per hour, time open, median and longest duration, best net spread;
+- the theoretical profit at opening, at the reference size and at the maximum profitable
+  size;
+- the alerts that would have been sent.
+
+It also lists the best net spread observed for each pair, whatever the threshold: how
+close the market came to a threshold that gave nothing.
+
+Profits are upper bounds: there is no execution latency, liquidity taken by others,
+balances or transfers. An opportunity also needs `min_net_profit_usdt` at the reference
+size: with 5 USDT on 5,000 USDT, thresholds under 10 bps change nothing. `replay` exits
+with code 1 when a book is not rebuilt identically. A replay is CPU-bound:
+- about 3 times faster than real time on a desktop;
+- about real time on the VPS.
+
+Pull long recordings and replay them locally. Design and limits:
+[docs/DECISIONS.md](docs/DECISIONS.md) D16.
+
 ## Development
 
 ```bash
@@ -199,6 +289,10 @@ make bench       # detection engine time per book update (CPU only, no network)
 make test-live   # tests against the real exchanges (network)
 make telegram-test  # send a Telegram test message with the .env values
 make db-summary     # database summary (local stack)
+make dashboards  # regenerate the Grafana dashboards from src/arbitrage/monitoring/
+make monitoring-check  # Prometheus targets, Grafana and every dashboard query (local stack)
+make record ARGS="--duration 60"   # record here (network)
+make replay FILE=tests/fixtures/recording_6x3_20s.jsonl.gz   # offline backtest
 make run         # run the engine on the host, reads .env (listens on 8100)
 ```
 
@@ -207,6 +301,8 @@ make run         # run the engine on the host, reads .env (listens on 8100)
 ```
 config/            configuration (YAML)
 docs/              design decisions
+monitoring/        Prometheus configuration, Grafana provisioning and dashboards (JSON),
+                   read-only database role for Grafana
 src/arbitrage/
   config.py        configuration models and loading
   fees.py          fee schedule (config/fees.yaml) and the FeeProvider interface
@@ -218,16 +314,22 @@ src/arbitrage/
   alerts/          Telegram client, send queue (rate limits), message templates,
                    opportunity alerts (cooldown), system alerts, CLI (test, chat-id)
   storage/         PostgreSQL writer, records, spread sampler, migrations (SQL)
+  monitoring/      Grafana dashboards, generated in code
+  replay/          recording format, recorder, replay of ccxt instances, player,
+                   backtest (several thresholds), report, CLI
   dispatcher.py    fan-out of connector events (store, metrics, engine)
   metrics.py       Prometheus metrics
   health.py        /health and /metrics HTTP server
   healthcheck.py   container health probe
 scripts/           ci.sh (lint, types, tests), remote.sh (VPS deployment and tests),
                    market_report.py (metrics summary), engine_benchmark.py,
-                   db_summary.sql (database summary)
+                   db_summary.sql (database summary), record.py, replay.py,
+                   grafana_check.py, grafana_password.py
 tests/unit/        offline tests
-tests/integration/ live tests (marked `live`), PostgreSQL tests (marked `db`, need
-                   ARB_TEST_DATABASE_URL; run by `make vps-test`)
+tests/integration/ replay of a real recording (offline), live tests (marked `live`),
+                   PostgreSQL tests (marked `db`, need ARB_TEST_DATABASE_URL; run by
+                   `make vps-test`)
+tests/fixtures/    20 s recording of the six exchanges (replay tests)
 ```
 
 ## Exchanges

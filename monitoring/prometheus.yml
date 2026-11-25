@@ -1,0 +1,21 @@
+# Prometheus configuration (docker-compose service `prometheus`, profile `monitoring`).
+# Format: https://prometheus.io/docs/prometheus/latest/configuration/configuration/
+# Retention is set on the command line (docker-compose.yml): PROMETHEUS_RETENTION_TIME and
+# PROMETHEUS_RETENTION_SIZE in .env (https://prometheus.io/docs/prometheus/latest/storage/).
+
+global:
+  # About 700 series at 5 s: ~12 million samples a day, ~20 MB a day at 1-2 bytes per
+  # sample. Grafana's Prometheus data source uses the same value (timeInterval).
+  scrape_interval: 5s
+  scrape_timeout: 5s
+  evaluation_interval: 15s
+
+scrape_configs:
+  - job_name: engine
+    metrics_path: /metrics
+    static_configs:
+      # Compose service name and container port (http.port in config/config.yaml).
+      - targets: ["engine:8100"]
+  - job_name: prometheus
+    static_configs:
+      - targets: ["localhost:9090"]
