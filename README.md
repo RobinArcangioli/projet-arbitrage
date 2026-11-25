@@ -138,6 +138,10 @@ only if it lasted at least `min_persistence_ms`, as
 `BTC/USDT | buy mexc -> sell bybit | [10 bps : 34 bps] | 2400 ms`. The exact conventions
 are in [docs/DECISIONS.md](docs/DECISIONS.md) D12.
 
+The threshold is **net**: `min_net_profit_bps: 10` is what remains after taker fees on
+both legs and rebalancing. With the current fees, the price difference between the two
+books must reach about 17 bps (Bitfinex and MEXC) to 32 bps (two exchanges at 0.1 %).
+
 Engine metrics: `arb_engine_update_seconds` (time per book update, target < 1 ms on
 average), `arb_net_spread_bps{symbol,buy_exchange,sell_exchange}` (current net spread at
 the reference size, NaN when not evaluable), `arb_opportunities_open`,

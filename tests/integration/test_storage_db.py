@@ -159,7 +159,7 @@ async def test_replayed_scenario_gives_exactly_one_row_and_two_messages(
             "okx",
             "binance",
             "shutdown",
-            D(10),
+            result.config.detection.min_net_profit_bps,  # threshold of config/config.yaml
             closed.max_net_bps,
             utc_datetime(closed.started_utc_ns),
             utc_datetime(closed.ended_utc_ns),

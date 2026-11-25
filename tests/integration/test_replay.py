@@ -169,6 +169,7 @@ def check_scenario(result: BacktestResult, api: FakeTelegram) -> None:
     (closed,) = run.collector.closed
     assert (closed.key.buy_exchange, closed.key.sell_exchange) == ("okx", "binance")
     assert closed.reason is CloseReason.SHUTDOWN
+    assert closed.threshold_bps == result.config.detection.min_net_profit_bps
     assert closed.max_net_bps > 150  # about 2 % minus fees and rebalancing
     assert run.alerts == {"opportunity_open": 1, "opportunity_close": 1}
 
