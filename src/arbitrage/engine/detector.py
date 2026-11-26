@@ -115,9 +115,17 @@ class DetectionEngine:
         return None
 
     def net_spreads(self) -> list[tuple[OpportunityKey, Decimal | None]]:
-        """Current net spread at the reference size of every pair (None: not evaluable)."""
+        """Current net spread at the reference size of every pair (None: not evaluable).
+
+        Pairs with a market that one of their exchanges does not list are left out: they
+        can never be evaluated (docs/DECISIONS.md D21).
+        """
+        not_listed = {(e.exchange, e.symbol) for e in self._store if e.not_listed}
         return [
-            (pair.key, pair.last.net_bps if pair.last is not None else None) for pair in self._pairs
+            (pair.key, pair.last.net_bps if pair.last is not None else None)
+            for pair in self._pairs
+            if (pair.key.buy_exchange, pair.key.symbol) not in not_listed
+            and (pair.key.sell_exchange, pair.key.symbol) not in not_listed
         ]
 
     def state(self, key: OpportunityKey) -> TrackerState | None:

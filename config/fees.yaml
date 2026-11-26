@@ -20,52 +20,68 @@ exchanges:
     taker: 0.001
     maker: 0.001
     source: https://www.binance.com/en/fee/trading
-    verified: 2026-11-23
+    verified: 2026-11-26
     note: >-
       "Regular User" row: maker 0.100 %, taker 0.100 % (0.075 % when paying fees in BNB,
-      not applied here).
+      not applied here). None of the 13 monitored <asset>/USDT pairs is in the "Spot
+      Promotions" list (https://www.binance.com/en/fee/tradingPromote), searched coin by
+      coin on 2026-11-26.
 
   okx:
     taker: 0.001
     maker: 0.0008
     source: https://www.okx.com/fees
-    verified: 2026-11-23
+    verified: 2026-11-26
     note: >-
       Spot, Standard, "Regular user": maker 0.0800 %, taker 0.1000 %. Served from
       France as the European page (okx.com/en-eu/fees); OKX states that fees may vary
-      by region.
+      by region. Its "Zero-fee pairs" list has no USDT pair (BTC-PLN, ETH-PLN, USDC-EUR,
+      USDC-PLN on 2026-11-26).
 
   bybit:
     taker: 0.001
     maker: 0.001
     source: https://www.bybit.com/en/help-center/article/Trading-Fee-Structure
-    verified: 2026-11-23
+    verified: 2026-11-26
     note: >-
       VIP 0, Spot Trading (Crypto-Crypto): taker 0.1000 %, maker 0.1000 % (article
-      updated 2026-11-20). Bybit states that rates may vary by region.
+      updated 2026-11-20). Bybit states that rates may vary by region. The "Adventure
+      Zone" pairs cost 0.2 %: none of the monitored pairs is in a zone (empty
+      ``symbolType`` in GET /v5/market/instruments-info, "the region to which the trading
+      pair belongs", https://bybit-exchange.github.io/docs/v5/market/instrument).
 
   phemex:
     taker: 0.001
     maker: 0.001
     source: https://api.phemex.com/public/products
-    verified: 2026-11-23
+    verified: 2026-11-26
     to_verify: true
     note: >-
-      defaultTakerFee / defaultMakerFee = 0.001 for sBTCUSDT, sETHUSDT and sSOLUSDT in the
-      official public products endpoint. The fee page (https://phemex.com/fees-conditions)
-      shows no rates without signing in.
+      defaultTakerFee / defaultMakerFee = 0.001 for the 13 monitored spot products
+      (sBTCUSDT ... sARBUSDT) in the official public products endpoint. The fee page
+      (https://phemex.com/fees-conditions) shows no rates without signing in.
 
   mexc:
     taker: 0.0005
     maker: 0
     source: https://api.mexc.com/api/v3/exchangeInfo
-    verified: 2026-11-23
+    verified: 2026-11-26
     to_verify: true
     note: >-
-      takerCommission 0.0005 / makerCommission 0 for BTCUSDT, ETHUSDT and SOLUSDT in the
-      official exchangeInfo endpoint. The fee page (https://www.mexc.com/fee) shows no
-      rates without signing in and states that they may vary with platform events or
-      user region.
+      takerCommission 0.0005 / makerCommission 0 for 12 of the 13 monitored symbols in
+      the official exchangeInfo endpoint (XRPUSDT: see below). The fee page
+      (https://www.mexc.com/fee) shows no rates without signing in and states that they
+      may vary with platform events or user region.
+    markets:
+      XRP/USDT:
+        taker: 0
+        maker: 0
+        source: https://api.mexc.com/api/v3/exchangeInfo
+        verified: 2026-11-26
+        to_verify: true
+        note: >-
+          takerCommission 0 / makerCommission 0 for XRPUSDT in exchangeInfo: a zero-fee
+          pair. Such promotions end without notice; check before relying on it.
 
   bitfinex:
     taker: 0
@@ -76,3 +92,16 @@ exchanges:
       "Spot and Margin trades: Maker fees Zero, Taker fees Zero". Zero fees are permanent
       and apply to every customer, with no volume or token condition
       (https://www.bitfinex.com/zero-fee-trading/).
+
+  kucoin:
+    taker: 0.001
+    maker: 0.001
+    source: https://www.kucoin.com/vip/privilege/fee
+    verified: 2026-11-26
+    note: >-
+      "VIP 0" row, "Spot Class A Maker/Taker": 0.1%/0.1%. The 13 monitored assets are
+      listed in Spot Class A ("fee tiers are determined by the base currency", BTC, ETH
+      and SOL on 2026-11-26, the 10 others checked the same day); 20 % lower when
+      paying fees in KCS, not applied here. The page warns that "Actual fees may vary for
+      certain coins", and it suggested the KuCoin EU site from a French location, whose
+      rates were not checked.

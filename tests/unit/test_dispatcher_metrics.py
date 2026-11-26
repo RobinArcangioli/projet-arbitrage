@@ -82,6 +82,18 @@ def test_invalidation_counts_resyncs_except_stop() -> None:
     assert _value(metrics, "arb_book_resyncs_total", **stopped) is None
 
 
+def test_market_not_listed_is_neither_a_resync_nor_an_invalid_book() -> None:
+    _, _, metrics, dispatcher = _setup()
+    dispatcher.on_book_invalidated("bybit", "TAO/USDT", InvalidationReason.NOT_LISTED, "no")
+    dispatcher.on_book_invalidated("bybit", "BTC/USDT", InvalidationReason.UNAVAILABLE, "no")
+    for symbol, reason in (("TAO/USDT", "not_listed"), ("BTC/USDT", "unavailable")):
+        labels = {"exchange": "bybit", "symbol": symbol, "reason": reason}
+        assert _value(metrics, "arb_book_resyncs_total", **labels) is None
+    # Not monitored there: no validity series at all (an unusable market reports 0).
+    assert _value(metrics, "arb_book_valid", exchange="bybit", symbol="TAO/USDT") is None
+    assert _value(metrics, "arb_book_valid", exchange="bybit", symbol="BTC/USDT") == 0
+
+
 def test_connector_events_drive_connected_gauge_and_reconnects() -> None:
     _, _, metrics, dispatcher = _setup()
 
@@ -99,6 +111,7 @@ def test_connector_events_drive_connected_gauge_and_reconnects() -> None:
     assert _value(metrics, "arb_connector_reconnects_total", exchange="binance") == 1
     event(ConnectorEventKind.RESYNC, InvalidationReason.SEQUENCE_GAP)
     event(ConnectorEventKind.SYMBOL_UNAVAILABLE, InvalidationReason.UNAVAILABLE)
+    event(ConnectorEventKind.SYMBOL_UNAVAILABLE, InvalidationReason.NOT_LISTED)
 
 
 def test_raw_messages_are_counted_and_mark_the_exchange_alive() -> None:

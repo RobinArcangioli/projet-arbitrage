@@ -412,7 +412,8 @@ def live_dashboard() -> Json:
                 unit="s",
                 min=0,
                 description="Exchange event timestamp to local receive time (includes clock"
-                " offset; Bitfinex books carry no timestamp).",
+                " offset). Above detection.max_exchange_lag_ms (1 s), the exchange's books"
+                " are excluded.",
             ),
             timeseries(
                 "Book age",

@@ -135,12 +135,51 @@ def test_report_details() -> None:
         "reason": None,
         "freshness": "updated",
         "age_ms": 12.5,
+        "lag_ms": None,  # no exchange timestamp
         "best_bid": "100",
         "best_ask": "101",
         "levels": [1, 1],
     }
     assert books["ETH/USDT"]["status"] == "syncing"
     assert books["ETH/USDT"]["reason"] == "sequence_gap"
+
+
+def test_markets_not_listed_are_reported_apart_and_not_counted() -> None:
+    clock, store, reporter = _setup()
+    _feed(clock, store, "BTC/USDT")
+    store.invalidate("binance", "ETH/USDT", InvalidationReason.NOT_LISTED)
+    report = reporter.report()
+    binance = report["exchanges"]["binance"]
+    assert report["status"] == "ok"
+    assert report["books_valid"] == report["books_total"] == 1
+    assert list(binance["books"]) == ["BTC/USDT"]
+    assert binance["not_listed"] == ["ETH/USDT"]
+
+    _feed(clock, store, "ETH/USDT")  # listed later: monitored again
+    report = reporter.report()
+    assert report["books_valid"] == report["books_total"] == 2
+    assert report["exchanges"]["binance"]["not_listed"] == []
+
+
+def test_books_of_a_late_stream_are_reported_as_lagging() -> None:
+    clock, store, reporter = _setup()
+    _feed(clock, store, "ETH/USDT")
+    received_utc_ns = 1_700_000_000_000_000_000
+    store.apply(
+        make_book(
+            [("100", "1")],
+            [("101", "2")],
+            received_mono_ns=clock.monotonic_ns(),
+            received_utc_ns=received_utc_ns,
+            exchange_ts_ms=received_utc_ns // 1_000_000 - 3_812,
+        )
+    )
+    report = reporter.report()
+    binance = report["exchanges"]["binance"]
+    assert binance["lagging"] is True
+    assert binance["books"]["BTC/USDT"]["lag_ms"] == 3812.0
+    assert [book["freshness"] for book in binance["books"].values()] == ["lagging"] * 2
+    assert report["books_valid"] == 0
 
 
 async def test_http_endpoints() -> None:

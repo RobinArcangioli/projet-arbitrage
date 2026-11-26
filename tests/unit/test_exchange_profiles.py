@@ -13,7 +13,14 @@ from ccxt.protobuf.mexc import PushDataV3ApiWrapper_pb2
 from arbitrage.config import ExchangeId
 from arbitrage.connectors.ccxt_connector import make_ccxt_factory
 from arbitrage.connectors.convert import book_from_ccxt
-from arbitrage.connectors.exchanges import MEXC, PHEMEX, PROFILES, GapRecovery
+from arbitrage.connectors.exchanges import (
+    BINANCE,
+    KUCOIN,
+    MEXC,
+    PHEMEX,
+    PROFILES,
+    GapRecovery,
+)
 from arbitrage.connectors.fixes import MEXC_SNAPSHOT_LIMIT, MexcSpotFixes
 from arbitrage.connectors.guards import MexcDepthVersionGuard
 
@@ -73,6 +80,21 @@ def test_book_level_recovery_only_where_ccxt_resubscribes() -> None:
     # re-subscribes. Elsewhere a gap restarts the session.
     book_level = {p.exchange for p in PROFILES.values() if p.gap_recovery is GapRecovery.BOOK}
     assert book_level == {ExchangeId.BINANCE, ExchangeId.OKX}
+
+
+async def test_binance_watches_every_symbol_on_one_connection() -> None:
+    # A quiet book needs a live connection shared with busy books to stay usable (D11).
+    exchange = _tapped(BINANCE)
+    try:
+        assets = ("BTC", "ETH", "SOL", "XRP", "BNB", "TRX", "LINK", "TAO", "SUI", "NEAR")
+        streams = {exchange.stream("spot", f"multipleOrderbook::{a}/USDT", 1) for a in assets}
+        assert streams == {"0"}
+        # Subscriptions are throttled: cost 5 on a 50 ms token bucket, 4 messages a
+        # second, below the 5 a second Binance allows per connection.
+        assert exchange.enableRateLimit
+        assert (exchange.options["ws"]["cost"], exchange.rateLimit) == (5, 50)
+    finally:
+        await exchange.close()
 
 
 # -- Phemex: scaled integers -------------------------------------------------------------
@@ -146,6 +168,106 @@ async def test_phemex_scaled_integers_are_converted_exactly() -> None:
         ]
         assert book.exchange_ts_ms == 1590000000223
         assert book.sequence == 677996941
+    finally:
+        await exchange.close()
+
+
+# -- KuCoin: complete top-50 books, heartbeat -------------------------------------------
+
+_KUCOIN_BTC = {
+    "id": "BTC-USDT",
+    "symbol": "BTC/USDT",
+    "base": "BTC",
+    "quote": "USDT",
+    "baseId": "BTC",
+    "quoteId": "USDT",
+    "type": "spot",
+    "spot": True,
+    "swap": False,
+    "settle": None,
+    "active": True,
+    "precision": {"price": 0.1, "amount": 1e-08},
+    "limits": {},
+}
+
+
+def _kucoin_depth50(asks: list[list[str]], bids: list[list[str]], timestamp: int) -> Any:
+    # "Orderbook - Level 50" message as documented (https://www.kucoin.com/docs-new/3470070w0).
+    return {
+        "topic": "/spotMarket/level2Depth50:BTC-USDT",
+        "type": "message",
+        "subject": "level2",
+        "data": {"asks": asks, "bids": bids, "timestamp": timestamp},
+    }
+
+
+async def test_kucoin_level50_pushes_replace_the_whole_book() -> None:
+    exchange = _tapped(KUCOIN)
+    try:
+        exchange.set_markets([_KUCOIN_BTC])
+        client = _Client()
+        exchange.handle_order_book(
+            client,
+            _kucoin_depth50(
+                [["95964.3", "0.08168874"], ["95967.9", "0.00985094"]],
+                [["95964.2", "1.35483359"], ["95964.1", "0.01117492"]],
+                1733124805073,
+            ),
+        )
+        # The next push no longer lists 95967.9 and 95964.1: they are no longer in the book.
+        exchange.handle_order_book(
+            client, _kucoin_depth50([["95964.4", "0.5"]], [["95964.2", "1.2"]], 1733124805173)
+        )
+        message_hash, raw = client.resolved[-1]
+        assert message_hash == "orderbook:BTC/USDT"
+        book = book_from_ccxt(
+            raw,
+            exchange="kucoin",
+            symbol="BTC/USDT",
+            depth=20,
+            received_mono_ns=0,
+            received_utc_ns=0,
+        )
+        assert [(lvl.price, lvl.amount) for lvl in book.asks] == [
+            (Decimal("95964.4"), Decimal("0.5"))
+        ]
+        assert [(lvl.price, lvl.amount) for lvl in book.bids] == [
+            (Decimal("95964.2"), Decimal("1.2"))
+        ]
+        assert book.exchange_ts_ms == 1733124805173  # required by the lag check (D18)
+    finally:
+        await exchange.close()
+
+
+async def test_kucoin_subscribes_to_level50_and_pings_twice_per_interval() -> None:
+    exchange = _tapped(KUCOIN)
+    try:
+
+        async def bullet_public(params: Any) -> Any:
+            # "Get Public Token - Classic Spot/Margin" response as documented.
+            return {
+                "code": "200000",
+                "data": {
+                    "token": "test-token",
+                    "instanceServers": [
+                        {
+                            "endpoint": "wss://ws-api-spot.kucoin.com/",
+                            "encrypt": True,
+                            "protocol": "websocket",
+                            "pingInterval": 18000,
+                            "pingTimeout": 10000,
+                        }
+                    ],
+                },
+            }
+
+        exchange.publicPostBulletPublic = bullet_public
+        exchange.open()  # binds ccxt to the running event loop, as load_markets would
+        url = await exchange.negotiate(False)
+        assert url.startswith("wss://ws-api-spot.kucoin.com/?token=test-token")
+        assert exchange.client(url).keepAlive == 9000  # 18000 ms halved
+        assert exchange.options["watchOrderBook"]["spotMethod"] == "/spotMarket/level2Depth50"
+        assert KUCOIN.watch_limit == 50
     finally:
         await exchange.close()
 
@@ -244,6 +366,25 @@ async def test_mexc_snapshot_keeps_a_push_that_straddles_it() -> None:
         exchange.handle_book_delta(book, _push(108, 109, [("99", "9")]))  # already applied
         assert book["nonce"] == 110
         assert book["asks"][0][0] == 102.0
+    finally:
+        await exchange.close()
+
+
+async def test_mexc_snapshot_is_requested_on_the_first_push() -> None:
+    # A quiet market may get few pushes: the snapshot must not wait for 25 of them.
+    exchange = _tapped(MEXC)
+    spawned: list[tuple[str, str]] = []
+    try:
+        exchange.spawn = lambda method, *args: spawned.append((method.__name__, args[2]))
+        client = _Client()
+        ack = {"id": 0, "code": 0, "msg": "spot@public.aggre.depth.v3.api.pb@100ms@TRXUSDT"}
+        exchange.handle_order_book_subscription(client, ack)
+        push = {"symbol": "TRXUSDT", "publicAggreDepths": _push(10, 12, [("0.3", "50")])}
+        exchange.handle_order_book(client, push)
+        assert spawned == [("load_order_book", "TRXUSDT")]
+        exchange.handle_order_book(client, {**push, "publicAggreDepths": _push(13, 13, [])})
+        assert len(spawned) == 1  # requested once; both pushes wait in the cache
+        assert len(exchange.orderbooks["TRXUSDT"].cache) == 2
     finally:
         await exchange.close()
 

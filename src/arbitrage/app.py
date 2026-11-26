@@ -59,6 +59,7 @@ class Application:
             FreshnessPolicy(
                 max_age_ms=config.detection.max_book_age_ms,
                 max_quiet_age_ms=config.connectors.book_silence_timeout_s * 1000,
+                max_lag_ms=config.detection.max_exchange_lag_ms,
             ),
         )
         self.metrics = Metrics()

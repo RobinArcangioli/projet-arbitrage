@@ -45,6 +45,12 @@ _ENGINE_BUCKETS_S = (
     0.003, 0.005, 0.01, 0.025,
 )  # fmt: skip
 
+# Invalidations that are not resynchronisations: shutdown, and markets the exchange does
+# not offer (not listed, inactive).
+_NOT_RESYNCS = frozenset(
+    {InvalidationReason.STOPPED, InvalidationReason.UNAVAILABLE, InvalidationReason.NOT_LISTED}
+)
+
 
 class Metrics:
     def __init__(self, registry: CollectorRegistry | None = None) -> None:
@@ -213,7 +219,7 @@ class Metrics:
         self.exchange_latency.labels(exchange=book.exchange).observe(latency_ms / 1000)
 
     def observe_invalidation(self, exchange: str, symbol: str, reason: InvalidationReason) -> None:
-        if reason not in (InvalidationReason.STOPPED, InvalidationReason.UNAVAILABLE):
+        if reason not in _NOT_RESYNCS:
             self.book_resyncs.labels(exchange=exchange, symbol=symbol, reason=reason.value).inc()
 
     def register_book_state(self, store: BookStore, clock: Clock) -> None:
@@ -237,11 +243,13 @@ class _BookStateCollector(Collector):
         )
         valid = GaugeMetricFamily(
             "arb_book_valid",
-            "1 if the book is usable for detection (live, not crossed, fresh).",
+            "1 if the book is usable for detection (live, not crossed, fresh, stream not late).",
             labels=labels,
         )
         now = self._clock.monotonic_ns()
         for entry in self._store:
+            if entry.not_listed:
+                continue  # not monitored on that exchange (docs/DECISIONS.md D21)
             key = [entry.exchange, entry.symbol]
             if entry.book is not None:
                 age.add_metric(key, (now - entry.book.received_mono_ns) / NS_PER_MS / 1000)

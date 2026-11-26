@@ -13,6 +13,10 @@ the events happened. ``k`` is the kind of record:
              base64).
 ``rest``     result ``r`` of a REST order book request made by ccxt (initial snapshot of
              Binance and MEXC), or its error ``err``.
+``token``    result ``r`` of the REST request that gives a session the address of its
+             WebSocket connection, or its error ``err``: KuCoin's ``bullet-public``
+             (endpoint and public token, valid 24 hours, no account involved). From
+             format 2 on.
 ``book``     fingerprint ``d`` of the top-N book the connector produced from those frames,
              used to check that a replay rebuilds the same books.
 ``event``    connector event (connected, disconnected, resync, symbol unavailable).
@@ -20,6 +24,10 @@ the events happened. ``k`` is the kind of record:
 
 Every record has ``m``, the recorder's monotonic time in ns. Exchange records have ``x``
 (exchange) and ``n``, the session number of that exchange, counted from 1.
+
+Format 2 (2026-11-26) added the ``token`` records. Format 1 recordings are still read,
+but the exchanges of ``TOKEN_EXCHANGES`` cannot be replayed from them: without the token
+request's result, ccxt cannot build the address their frames were received on.
 """
 
 from __future__ import annotations
@@ -39,8 +47,13 @@ from arbitrage.clock import Clock
 from arbitrage.logs import get_logger
 from arbitrage.models import OrderBook
 
-FORMAT_VERSION = 1
+FORMAT_VERSION = 2
+READABLE_FORMATS = (1, 2)
 SUFFIX = ".jsonl.gz"
+# Exchanges whose WebSocket address carries a token obtained over REST (``token`` records,
+# recorded from format 2 on).
+TOKEN_EXCHANGES = frozenset({"kucoin"})
+TOKEN_FORMAT = 2
 
 Record = dict[str, Any]
 
@@ -79,10 +92,11 @@ class Header:
     def from_record(cls, record: Record) -> Header:
         if record.get("k") != "header":
             raise RecordingError("not a recording: the first line is not a header")
-        if record.get("format") != FORMAT_VERSION:
+        if record.get("format") not in READABLE_FORMATS:
+            readable = " and ".join(str(version) for version in READABLE_FORMATS)
             raise RecordingError(
                 f"unsupported recording format {record.get('format')!r} "
-                f"(this version reads format {FORMAT_VERSION})"
+                f"(this version reads formats {readable})"
             )
         return cls(
             format=record["format"],
@@ -94,6 +108,10 @@ class Header:
             revision=record.get("revision", "unknown"),
             ccxt_version=record.get("ccxt", "unknown"),
         )
+
+    def can_replay(self, exchange: str) -> bool:
+        """False for an exchange whose connection token this recording does not hold."""
+        return exchange not in TOKEN_EXCHANGES or self.format >= TOKEN_FORMAT
 
 
 # -- frames and books -----------------------------------------------------------------

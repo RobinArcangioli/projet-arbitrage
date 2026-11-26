@@ -10,10 +10,12 @@ Everything is validated at startup: any error stops the service with a clear mes
 from __future__ import annotations
 
 import os
+from collections.abc import Mapping
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from enum import StrEnum
 from pathlib import Path
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Self
 
 import yaml
@@ -57,6 +59,18 @@ class ExchangeId(StrEnum):
     PHEMEX = "phemex"
     MEXC = "mexc"
     BITFINEX = "bitfinex"
+    KUCOIN = "kucoin"
+
+
+# Exchanges that cannot be enabled, with the reason (docs/EXCLUDED_EXCHANGES.md, D19).
+EXCLUDED_EXCHANGES: Mapping[ExchangeId, str] = MappingProxyType(
+    {
+        ExchangeId.BITFINEX: (
+            "its order book messages carry no exchange timestamp, so the mandatory "
+            "stream lag check (detection.max_exchange_lag_ms) cannot be made"
+        ),
+    }
+)
 
 
 class LogLevel(StrEnum):
@@ -124,6 +138,9 @@ class DetectionSection(_Section):
 
     order_book_depth: int = Field(ge=1, le=1000)
     max_book_age_ms: int = Field(gt=0)
+    # A book whose last update arrived this long after its exchange timestamp, or whose
+    # exchange delivered such a late update within max_book_age_ms, is excluded (D18).
+    max_exchange_lag_ms: int = Field(gt=0)
     min_net_profit_bps: Decimal = Field(ge=0)
     min_net_profit_usdt: Decimal = Field(ge=0)
     min_persistence_ms: int = Field(ge=0)
@@ -228,6 +245,17 @@ class AppConfig(_Section):
     def _at_least_one_exchange(self) -> Self:
         if not self.enabled_exchanges:
             raise ValueError("at least one exchange must be enabled")
+        return self
+
+    @model_validator(mode="after")
+    def _no_excluded_exchange(self) -> Self:
+        for exchange in self.enabled_exchanges:
+            reason = EXCLUDED_EXCHANGES.get(exchange)
+            if reason is not None:
+                raise ValueError(
+                    f"exchange '{exchange.value}' cannot be enabled: {reason} "
+                    "(docs/EXCLUDED_EXCHANGES.md)"
+                )
         return self
 
     @model_validator(mode="after")

@@ -73,7 +73,7 @@ class MarketDataDispatcher:
         entry = self._store.get(book.exchange, book.symbol)
         # The interval is only meaningful within one synchronisation of the book.
         previous = entry.book if entry is not None and not update.first_after_sync else None
-        self._store.apply(book)
+        self._store.apply(book, first_after_sync=update.first_after_sync)
         self._metrics.observe_book(book, previous)
         if self._listener is not None:
             self._listener.on_book_changed(book.exchange, book.symbol)
@@ -116,6 +116,8 @@ class MarketDataDispatcher:
                 _log.warning("connector_disconnected", **fields)
         elif event.kind is ConnectorEventKind.RESYNC:
             _log.warning("book_resync", **fields)
+        elif event.reason is InvalidationReason.NOT_LISTED:
+            _log.warning("symbol_not_listed", **fields)  # expected: not monitored there
         else:
             _log.error("symbol_unavailable", **fields)
 

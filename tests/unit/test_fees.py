@@ -35,8 +35,9 @@ def test_shipped_fees_cover_every_exchange_with_sources() -> None:
     for exchange in ExchangeId:
         rates = fees.rates(exchange.value, "BTC/USDT")
         assert rates.source.startswith("https://")
-        assert rates.verified.isoformat() == "2026-11-23"
-    # Lowest tiers of the official schedules, read on 2026-11-23 (see config/fees.yaml).
+        expected = "2026-11-23" if exchange is ExchangeId.BITFINEX else "2026-11-26"
+        assert rates.verified.isoformat() == expected
+    # Lowest tiers of the official schedules (see config/fees.yaml).
     assert {e.value: fees.taker_fee(e.value, "BTC/USDT") for e in ExchangeId} == {
         "binance": Decimal("0.001"),
         "okx": Decimal("0.001"),
@@ -44,8 +45,12 @@ def test_shipped_fees_cover_every_exchange_with_sources() -> None:
         "phemex": Decimal("0.001"),
         "mexc": Decimal("0.0005"),
         "bitfinex": Decimal(0),
+        "kucoin": Decimal("0.001"),
     }
-    assert fees.to_verify() == ["phemex", "mexc"]
+    assert fees.to_verify() == ["phemex", "mexc", "mexc XRP/USDT"]
+    # MEXC charges no fee on XRP/USDT (exchangeInfo, 2026-11-26).
+    assert fees.taker_fee("mexc", "XRP/USDT") == Decimal(0)
+    assert fees.taker_fee("mexc", "TAO/USDT") == Decimal("0.0005")
 
 
 def test_shipped_config_and_fees_load_together() -> None:

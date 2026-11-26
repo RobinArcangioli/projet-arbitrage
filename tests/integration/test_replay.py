@@ -1,13 +1,20 @@
 """Replay of a real recording through the production pipeline (section 9).
 
-``tests/fixtures/recording_6x3_20s.jsonl.gz`` was recorded on the VPS with
-``make vps-record DURATION=20``: 20 s of the six exchanges, BTC, ETH and SOL against USDT.
-Re-record it the same way after a ccxt upgrade that changes the parsed structures.
+``tests/fixtures/recording_6x3_20s.jsonl.gz`` was recorded on the VPS on 2026-11-26 with
+``make vps-record DURATION=20 ARGS="--exchanges binance okx bybit phemex mexc kucoin
+--assets BTC ETH SOL"``: 20 s of the six exchanges, BTC, ETH and SOL against USDT, in
+recording format 2 (KuCoin's connection token included, docs/DECISIONS.md D23). Re-record
+it the same way after a ccxt upgrade that changes the parsed structures, or a change of
+the connections an exchange uses (D22: one Binance connection).
 
 * the replay rebuilds every live book identically;
 * a frame removed from a Binance stream is a sequence gap: the connector resyncs the book;
-* a known scenario (Binance BTC prices raised by 2 %) gives exactly one opportunity and two
-  Telegram messages, marked REPLAY (``test_storage_db.py`` checks the database row).
+* a known scenario (Binance BTC prices lowered by 2 %) gives exactly one opportunity and
+  two Telegram messages, marked REPLAY (``test_storage_db.py`` checks the database row).
+  Lowered rather than raised: buying on Binance and selling on OKX uses Binance's asks and
+  OKX's bids, which always hold more than the 5,000 USDT reference size in this
+  recording. Binance's 20 best BTC bids held about 4,000 USDT for a moment, which makes
+  the pair not evaluable and closes the opportunity.
 """
 
 from __future__ import annotations
@@ -26,7 +33,7 @@ from arbitrage.storage.writer import ConnectFn
 from tests.helpers import REPO_ROOT, SHIPPED_CONFIG, FakeTelegram
 
 FIXTURE = REPO_ROOT / "tests" / "fixtures" / "recording_6x3_20s.jsonl.gz"
-SCENARIO_FACTOR = Decimal("1.02")
+SCENARIO_FACTOR = Decimal("0.98")
 
 
 async def replay(recording: Path = FIXTURE, **options: Any) -> BacktestResult:
@@ -63,7 +70,8 @@ def is_binance_btc_snapshot(record: Record) -> bool:
 async def test_replay_rebuilds_every_live_book_identically() -> None:
     result = await replay()
 
-    assert len(result.books) == 18  # 6 exchanges x 3 symbols
+    # 6 exchanges x 3 symbols.
+    assert len(result.books) == 18
     for (exchange, symbol), check in result.books.items():
         assert check.live > 0, (exchange, symbol)
         assert check.identical, (exchange, symbol, check)
@@ -136,8 +144,8 @@ def _scale_levels(levels: list[list[Any]]) -> list[list[Any]]:
     return [[_scaled(level[0]), *level[1:]] for level in levels]
 
 
-def binance_btc_two_percent_higher(records: Iterator[Record]) -> Iterator[Record]:
-    """Every Binance BTC/USDT price (REST snapshot and WebSocket updates) times 1.02."""
+def binance_btc_two_percent_lower(records: Iterator[Record]) -> Iterator[Record]:
+    """Every Binance BTC/USDT price (REST snapshot and WebSocket updates) times 0.98."""
     for record in records:
         if is_binance_btc_depth(record):
             message = dict(record["j"])
@@ -159,15 +167,15 @@ SCENARIO_OPTIONS: dict[str, Any] = {
 
 
 def scenario_recording(tmp_path: Path) -> Path:
-    return derived(tmp_path, binance_btc_two_percent_higher)
+    return derived(tmp_path, binance_btc_two_percent_lower)
 
 
 def check_scenario(result: BacktestResult, api: FakeTelegram) -> None:
-    """One opportunity, buy on OKX and sell on Binance, open until the recording ends."""
+    """One opportunity, buy on Binance and sell on OKX, open until the recording ends."""
     (run,) = result.runs
     assert len(run.collector.opened) == 1
     (closed,) = run.collector.closed
-    assert (closed.key.buy_exchange, closed.key.sell_exchange) == ("okx", "binance")
+    assert (closed.key.buy_exchange, closed.key.sell_exchange) == ("binance", "okx")
     assert closed.reason is CloseReason.SHUTDOWN
     assert closed.threshold_bps == result.config.detection.min_net_profit_bps
     assert closed.max_net_bps > 150  # about 2 % minus fees and rebalancing
@@ -175,7 +183,7 @@ def check_scenario(result: BacktestResult, api: FakeTelegram) -> None:
 
     opened, closing = api.sent
     assert opened.startswith(REPLAY_PREFIX + "🟢 ARB OPEN BTC | net +1.")
-    assert closing.startswith(REPLAY_PREFIX + "⚪ ARB CLOSED BTC | OKX → Binance")
+    assert closing.startswith(REPLAY_PREFIX + "⚪ ARB CLOSED BTC | Binance → OKX")
     assert result.telegram_sent == 2
 
     data = BacktestReport.build(result).to_json()
@@ -184,11 +192,11 @@ def check_scenario(result: BacktestResult, api: FakeTelegram) -> None:
     assert threshold["ended_with_recording"] == 1
     assert [pair["pair"] for pair in threshold["pairs"]] == [str(closed.key)]
     (row,) = threshold["opportunity_list"]
-    assert (row["buy"], row["sell"], row["ended_with_recording"]) == ("okx", "binance", True)
+    assert (row["buy"], row["sell"], row["ended_with_recording"]) == ("binance", "okx", True)
     best, reverse = data["best_net_spreads"]  # both directions of the only pair
-    assert (best["buy"], best["sell"]) == ("okx", "binance")
+    assert (best["buy"], best["sell"]) == ("binance", "okx")
     assert Decimal(best["net_bps"]) == closed.max_net_bps
-    assert (reverse["buy"], reverse["sell"]) == ("binance", "okx")
+    assert (reverse["buy"], reverse["sell"]) == ("okx", "binance")
     assert Decimal(reverse["net_bps"]) < -200
 
 

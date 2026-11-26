@@ -14,9 +14,16 @@ exchange.py``):
 * ``open()``: no aiohttp session is created (only the event loop is recorded);
 * ``client(url)``: returns a ``ReplayClient`` (built like ccxt's ``Client``) whose
   ``connect`` succeeds at once and whose ``send`` only keeps the subscription messages;
-* ``load_markets()``: the recorded markets of the session, via ``set_markets``;
+* ``load_markets()``: the recorded markets of the session, via ``set_markets``. It opens
+  the instance first, as the REST request of a live run does (``fetch`` calls ``open``):
+  ``spawn`` needs the event loop, and KuCoin's ``negotiate`` spawns its token request
+  before any WebSocket client exists;
 * ``fetch_order_book()``: the recorded REST snapshot, returned when the replay reaches the
   time it was received;
+* ``public_post_bullet_public()`` (KuCoin's token request, called as
+  ``publicPostBulletPublic`` in ``ccxt/pro/kucoin.py``: ``negotiate_helper``; ccxt points
+  that camelCase alias at the snake_case method): the recorded result, so that ccxt
+  builds the address the frames were recorded with;
 * ``close()``: closes the replay clients, no network.
 """
 
@@ -34,6 +41,8 @@ class ReplaySource(Protocol):
     async def markets(self) -> list[dict[str, Any]]: ...
 
     async def order_book(self, symbol: str) -> Any: ...
+
+    async def token(self) -> Any: ...
 
     def on_client(self, client: ReplayClient) -> None: ...
 
@@ -121,6 +130,7 @@ class ReplayMixin:
 
     async def load_markets(self, reload: bool = False, params: Any = None) -> Any:
         exchange: Any = self
+        self.open()
         if not exchange.markets:
             exchange.set_markets(await self._replay_source().markets())
         return exchange.markets
@@ -129,6 +139,9 @@ class ReplayMixin:
         self, symbol: str, limit: int | None = None, params: Any = None
     ) -> Any:
         return await self._replay_source().order_book(symbol)
+
+    async def public_post_bullet_public(self, params: Any = None) -> Any:
+        return await self._replay_source().token()
 
     async def close(self, clean_instance_data: bool = False) -> None:
         exchange: Any = self

@@ -4,10 +4,12 @@
 Usage: uv run python scripts/engine_benchmark.py [--updates N] [--levels L]
        (or: make bench, make vps-bench to run it on the server).
 
-Six exchanges, BTC/ETH/SOL against USDT, books of ``--levels`` levels per side (the
-shipped ``order_book_depth`` is 20) and the shipped detection settings. Each update
-replaces one random book and calls ``DetectionEngine.on_book_changed``, which evaluates
-the 10 ordered pairs involving it. Two scenarios:
+The enabled exchanges of the shipped configuration (six), BTC/ETH/SOL against USDT, books
+of ``--levels`` levels per side (the shipped ``order_book_depth`` is 20) and the shipped
+detection settings. Each update replaces one random book and calls
+``DetectionEngine.on_book_changed``, which evaluates the 10 ordered pairs involving it.
+The time per update does not depend on the number of assets: only the pairs of the
+updated book are evaluated. Two scenarios:
 
 * ``aligned``: every exchange quotes within 1 bps of the others, as usual: no pair is
   profitable after fees, so the walk for the maximum size stops at the first level;
@@ -28,7 +30,7 @@ from decimal import Decimal
 from pathlib import Path
 
 from arbitrage.clock import SystemClock
-from arbitrage.config import ExchangeId, load_config
+from arbitrage.config import load_config
 from arbitrage.engine.detector import DetectionEngine
 from arbitrage.engine.types import OpportunityClosed, OpportunityOpened
 from arbitrage.fees import FeeSchedule
@@ -79,8 +81,11 @@ def make_book(
 def run(scenario: str, updates: int, levels: int, seed: int) -> list[int]:
     config = load_config(CONFIG)
     clock = SystemClock()
-    store = BookStore(clock, FreshnessPolicy(max_age_ms=3_600_000, max_quiet_age_ms=3_600_000))
-    exchanges = [e.value for e in ExchangeId]
+    store = BookStore(
+        clock,
+        FreshnessPolicy(max_age_ms=3_600_000, max_quiet_age_ms=3_600_000, max_lag_ms=3_600_000),
+    )
+    exchanges = [e.value for e in config.enabled_exchanges]
     symbols = list(MARKETS)
     markets = MarketRegistry()
     markets.update(
@@ -136,7 +141,11 @@ def main() -> None:
     parser.add_argument("--levels", type=int, default=20)
     parser.add_argument("--seed", type=int, default=1)
     args = parser.parse_args()
-    print(f"{args.updates} updates, 6 exchanges x 3 symbols, {args.levels} levels per side")
+    exchanges = len(load_config(CONFIG).enabled_exchanges)
+    print(
+        f"{args.updates} updates, {exchanges} exchanges x {len(MARKETS)} symbols,"
+        f" {args.levels} levels per side"
+    )
     print(f"{'scenario':<12}{'mean':>10}{'p50':>10}{'p99':>10}{'max':>10}   (microseconds)")
     for scenario in ("aligned", "dislocated"):
         run(scenario, 500, args.levels, args.seed)  # warm-up

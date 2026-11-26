@@ -19,12 +19,15 @@ import pytest
 
 from arbitrage.clock import ManualClock
 from arbitrage.config import ConfigError
+from arbitrage.connectors.ccxt_connector import make_ccxt_factory
+from arbitrage.connectors.exchanges import KUCOIN
 from arbitrage.engine.evaluate import SizeSettings, evaluate_pair
 from arbitrage.engine.types import OpportunityKey, PairEvaluation
 from arbitrage.replay.backtest import SharedEvaluations, replay_config
-from arbitrage.replay.ccxt_replay import ReplayClient
+from arbitrage.replay.ccxt_replay import ReplayClient, ReplayMixin
 from arbitrage.replay.cli import duration_arg, restrict, threshold_arg
 from arbitrage.replay.player import BookVerifier, Player, ReplayClock, settle
+from arbitrage.replay.recorder import RecordingMixin, SessionRecorder
 from arbitrage.replay.recording import (
     FORMAT_VERSION,
     Header,
@@ -187,6 +190,37 @@ def test_replay_config_follows_the_recording() -> None:
     assert [e.value for e in everything.enabled_exchanges] == ["binance", "okx"]
     with pytest.raises(RecordingError, match="not in the recording: bybit, SOL/USDT"):
         replay_config(config, header(), ["bybit"], ["SOL/USDT"])
+
+
+def test_format_1_recordings_are_read_but_hold_no_connection_token() -> None:
+    older = Header.from_record({**header().to_record(), "format": 1})
+    assert older.format == 1
+    assert older.can_replay("okx")
+    assert not older.can_replay("kucoin")
+    assert header().can_replay("kucoin")  # format 2
+
+
+def test_replay_leaves_out_exchanges_whose_token_was_not_recorded() -> None:
+    config = make_config()
+    older = header(format=1, exchanges=("binance", "kucoin", "okx"))
+    replayed = replay_config(config, older, [], [])
+    assert [e.value for e in replayed.enabled_exchanges] == ["binance", "okx"]
+    with pytest.raises(RecordingError, match="cannot replay kucoin from this recording"):
+        replay_config(config, older, ["kucoin", "okx"], [])
+    with pytest.raises(RecordingError, match="format 1 does not hold the connection token"):
+        replay_config(config, header(format=1, exchanges=("kucoin",)), [], [])
+    current = header(exchanges=("binance", "kucoin", "okx"))
+    replayed = replay_config(config, current, [], [])
+    assert [e.value for e in replayed.enabled_exchanges] == ["binance", "kucoin", "okx"]
+
+
+def test_replay_leaves_excluded_exchanges_out_of_older_recordings() -> None:
+    config = make_config()
+    older = header(exchanges=("binance", "bitfinex", "okx"))
+    replayed = replay_config(config, older, [], [])
+    assert [e.value for e in replayed.enabled_exchanges] == ["binance", "okx"]
+    with pytest.raises(ConfigError, match="'bitfinex' cannot be enabled"):
+        replay_config(config, older, ["bitfinex"], [])
 
 
 # -- shared evaluations ---------------------------------------------------------------
@@ -432,3 +466,110 @@ async def test_a_paced_replay_follows_real_time() -> None:
     assert loop.time() - started >= 0.045
     with pytest.raises(ValueError, match="speed"):
         Player(header(), ReplayClock(START_NS, START_UTC_NS), exchanges=[], speed=-1)
+
+
+# -- connection tokens (KuCoin) -------------------------------------------------------
+
+
+def token_record(ms: float, session: int, token: str | None) -> Record:
+    record: Record = {"k": "token", "m": at(ms), "x": "kucoin", "n": session}
+    if token is None:
+        record["err"] = "RequestTimeout: x"
+    else:
+        record["r"] = {"code": "200000", "data": {"token": token}}
+    return record
+
+
+def kucoin_player() -> Player:
+    return Player(
+        header(exchanges=("kucoin",)), ReplayClock(START_NS, START_UTC_NS), exchanges=["kucoin"]
+    )
+
+
+async def test_connection_tokens_are_released_at_their_recorded_time() -> None:
+    player = kucoin_player()
+    instance = FakeInstance(player, "kucoin")
+    first = asyncio.create_task(instance.source.token())
+    await settle()
+    assert not first.done()
+    await player.run([token_record(5, 1, "t1")])
+    assert first.result() == {"code": "200000", "data": {"token": "t1"}}
+    # ccxt asks again when the token has expired: the next recorded one.
+    again = asyncio.create_task(instance.source.token())
+    await settle()
+    assert not again.done()
+    await player.run([token_record(9, 1, None)])
+    with pytest.raises(ccxt.NetworkError, match="recorded error: RequestTimeout: x"):
+        again.result()
+
+
+async def test_an_instance_restarted_by_the_replay_alone_takes_the_latest_token() -> None:
+    player = kucoin_player()
+    await player.run([token_record(1, 1, "t1"), token_record(2, 1, "t2")])
+    restarted = FakeInstance(player, "kucoin")
+    assert (await restarted.source.token())["data"]["token"] == "t2"
+
+
+async def test_each_session_gets_its_own_token() -> None:
+    player = kucoin_player()
+    await player.run([token_record(1, 1, "t1"), token_record(2, 2, "t2")])
+    feed = player.feed("kucoin")
+    assert (await feed.token(2, None))[1]["r"]["data"]["token"] == "t2"
+    assert (await feed.token(1, None))[1]["r"]["data"]["token"] == "t1"
+
+
+def _kucoin_with(mixin: type) -> Any:
+    factory = make_ccxt_factory(
+        KUCOIN.ccxt_id,
+        KUCOIN.ccxt_options,
+        rest_timeout_s=10,
+        mixins=(mixin, *KUCOIN.ccxt_mixins),  # as build_connectors orders them
+    )
+    return factory(lambda *_: None)
+
+
+@pytest.mark.parametrize("mixin", [RecordingMixin, ReplayMixin])
+async def test_the_token_request_ccxt_makes_goes_through_the_mixins(mixin: type) -> None:
+    """ccxt calls ``publicPostBulletPublic``; its ``__init__`` points that alias at the
+    snake_case method of the class, which the mixins override."""
+    exchange = _kucoin_with(mixin)
+    try:
+        assert exchange.publicPostBulletPublic.__func__ is vars(mixin)["public_post_bullet_public"]
+    finally:
+        await exchange.close()
+
+
+async def test_the_recorder_writes_the_token_result_or_error(tmp_path: Path) -> None:
+    path = tmp_path / "r.jsonl.gz"
+    writer = RecordingWriter(path, ManualClock(start_monotonic_ns=7))
+    exchange = _kucoin_with(RecordingMixin)
+    exchange._arb_recorder = SessionRecorder(writer, "kucoin", 3, ["BTC/USDT"])
+    answers: list[Any] = [{"code": "200000", "data": {"token": "t"}}, ccxt.RequestTimeout("x")]
+
+    async def request(*_args: Any, **_kwargs: Any) -> Any:
+        answer = answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    exchange.request = request  # the HTTP layer of ccxt's implicit API methods
+    try:
+        assert await exchange.publicPostBulletPublic({}) == {
+            "code": "200000",
+            "data": {"token": "t"},
+        }
+        with pytest.raises(ccxt.RequestTimeout):
+            await exchange.publicPostBulletPublic({})
+    finally:
+        await exchange.close()
+        writer.close()
+    assert list(iter_records(path)) == [
+        {
+            "k": "token",
+            "m": 7,
+            "x": "kucoin",
+            "n": 3,
+            "r": {"code": "200000", "data": {"token": "t"}},
+        },
+        {"k": "token", "m": 7, "x": "kucoin", "n": 3, "err": "RequestTimeout: x"},
+    ]

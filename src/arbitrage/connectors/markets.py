@@ -39,6 +39,10 @@ class MarketMismatchError(ValueError):
     """The exchange market behind a unified symbol is not the one we expect."""
 
 
+class MarketNotListedError(MarketMismatchError):
+    """The exchange does not list the market at all (absent from its market list)."""
+
+
 def precision_mode(ccxt_mode: object) -> PrecisionMode:
     try:
         return _PRECISION_MODES[ccxt_mode]
@@ -65,11 +69,11 @@ def market_spec_from_ccxt(
 ) -> MarketSpec:
     """Validate a ccxt market structure (https://docs.ccxt.com/#/?id=market-structure).
 
-    Raises ``MarketMismatchError`` when the market is missing, inactive, not spot, or when
-    its base/quote do not match the unified symbol.
+    Raises ``MarketNotListedError`` when the market is missing, and ``MarketMismatchError``
+    when it is inactive, not spot, or when its base/quote do not match the unified symbol.
     """
     if market is None:
-        raise MarketMismatchError(f"{symbol} is not listed on {exchange}")
+        raise MarketNotListedError(f"{symbol} is not listed on {exchange}")
     base, _, quote = symbol.partition("/")
     if market.get("symbol") != symbol or market.get("base") != base or market.get("quote") != quote:
         raise MarketMismatchError(

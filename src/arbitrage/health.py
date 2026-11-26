@@ -7,6 +7,9 @@
 * ``ok`` — every monitored book is valid;
 * ``degraded`` — some books are valid, others are not;
 * ``down`` — no valid book at all after the grace period (HTTP 503).
+
+A market that an exchange does not list is not monitored there (docs/DECISIONS.md D21): it
+appears in that exchange's ``not_listed`` list, not in ``books`` nor in the counts.
 """
 
 from __future__ import annotations
@@ -24,6 +27,7 @@ from arbitrage.connectors.base import MarketDataConnector
 from arbitrage.logs import get_logger
 from arbitrage.market_registry import MarketRegistry
 from arbitrage.metrics import Metrics
+from arbitrage.models import OrderBook
 from arbitrage.orderbook.store import BookStore
 
 _log = get_logger(__name__)
@@ -59,9 +63,13 @@ class HealthReporter:
         for connector in self._connectors:
             health = connector.health()
             books: dict[str, Any] = {}
+            not_listed: list[str] = []
             for symbol in health.symbols:
-                total += 1
                 entry = self._store.get(health.exchange, symbol)
+                if entry is not None and entry.not_listed:
+                    not_listed.append(symbol)
+                    continue
+                total += 1
                 if entry is None:
                     books[symbol] = {"valid": False, "status": "syncing", "reason": None}
                     continue
@@ -74,6 +82,7 @@ class HealthReporter:
                     "reason": entry.invalid_reason.value if entry.invalid_reason else None,
                     "freshness": self._store.freshness(entry, now).value,
                     "age_ms": round(book.age_ms(now), 1) if book else None,
+                    "lag_ms": _lag_ms(book),
                     "best_bid": str(book.best_bid.price) if book and book.best_bid else None,
                     "best_ask": str(book.best_ask.price) if book and book.best_ask else None,
                     "levels": [len(book.bids), len(book.asks)] if book else None,
@@ -92,12 +101,14 @@ class HealthReporter:
             last_msg = health.last_message_mono_ns
             exchanges[health.exchange] = {
                 "state": health.state.value,
+                "lagging": self._store.exchange_lagging(health.exchange, now),
                 "reconnects": health.reconnects,
                 "last_error": health.last_error,
                 "last_message_age_ms": (
                     round((now - last_msg) / NS_PER_MS, 1) if last_msg is not None else None
                 ),
                 "books": books,
+                "not_listed": not_listed,
             }
         if total and valid_count == total:
             status = "ok"
@@ -162,3 +173,9 @@ class HttpServer:
 
 def _text(value: object) -> str | None:
     return None if value is None else str(value)
+
+
+def _lag_ms(book: OrderBook | None) -> float | None:
+    """Exchange timestamp to local receive time of the last update, if measurable."""
+    latency_ms = book.exchange_latency_ms if book is not None else None
+    return None if latency_ms is None else round(latency_ms, 1)

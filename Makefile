@@ -6,6 +6,8 @@ COMPOSE := docker compose
 COMPOSE_ALL := $(COMPOSE) --profile monitoring
 ENGINE_HTTP_PORT ?= $(shell grep -E '^ENGINE_HTTP_PORT=' .env 2>/dev/null | cut -d= -f2)
 ENGINE_HTTP_PORT := $(or $(ENGINE_HTTP_PORT),8100)
+PROMETHEUS_HOST_PORT ?= $(shell grep -E '^PROMETHEUS_HOST_PORT=' .env 2>/dev/null | cut -d= -f2)
+PROMETHEUS_HOST_PORT := $(or $(PROMETHEUS_HOST_PORT),9090)
 
 .PHONY: help
 help: ## List available targets
@@ -118,8 +120,13 @@ db-shell: ## psql shell on the history database
 	$(COMPOSE) exec postgres psql -U arbitrage -d arbitrage
 
 .PHONY: db-summary
-db-summary: ## Opportunity summary per asset and pair of exchanges
-	$(COMPOSE) exec -T postgres psql -U arbitrage -d arbitrage -c 'SELECT * FROM opportunity_summary ORDER BY opportunities DESC'
+db-summary: ## Opportunities, samples, connector events and disk usage in the database
+	$(COMPOSE) exec -T postgres psql -U arbitrage -d arbitrage -P pager=off -q -f - < scripts/db_summary.sql
+
+.PHONY: run-report
+run-report: ## Report on a run of the local stack (START=2026-11-25T17:41:38Z or START=1h, END=now)
+	python3 scripts/run_report.py --start $(or $(START),1h) $(if $(END),--end $(END)) \
+		--prometheus http://127.0.0.1:$(PROMETHEUS_HOST_PORT) $(ARGS)
 
 # ---- test server (OVH VPS, over SSH; nothing listens locally) -------------------------
 # Override the target with REMOTE_HOST=user@host (see scripts/remote.sh).
@@ -128,7 +135,7 @@ REMOTE := scripts/remote.sh
 
 .PHONY: vps-check vps-env-init vps-env-edit vps-sync vps-deploy vps-test vps-test-live vps-bench \
 	vps-telegram-test vps-telegram-chat-id vps-db-shell vps-db-summary \
-	vps-health vps-metrics vps-report vps-netcut vps-ps vps-logs vps-restart vps-down vps-ssh \
+	vps-health vps-metrics vps-report vps-run-report vps-netcut vps-ps vps-logs vps-restart vps-down vps-ssh \
 	vps-grafana-check vps-grafana-password vps-tunnel \
 	vps-record vps-recordings vps-record-stop vps-replay vps-pull-recording
 vps-check: ## VPS: check prerequisites (docker, NTP, disk, port, exchanges)
@@ -161,6 +168,8 @@ vps-metrics: ## VPS: engine arb_* metrics
 	@$(REMOTE) metrics
 vps-report: ## VPS: latency, book update intervals, engine time, spreads, opportunities
 	@$(REMOTE) report
+vps-run-report: ## VPS: report on a live run (START=2026-11-25T17:41:38Z or START=12h, END=now)
+	@$(REMOTE) run-report --start $(or $(START),1h) $(if $(END),--end $(END)) $(ARGS)
 vps-grafana-check: ## VPS: Prometheus targets, Grafana data sources, every dashboard query
 	@$(REMOTE) grafana-check
 vps-grafana-password: ## VPS: choose the Grafana admin password (asked here, hidden)

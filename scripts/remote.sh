@@ -83,7 +83,7 @@ for u in "binance https://api.binance.com/api/v3/ping" \
          "bybit https://api.bybit.com/v5/market/time" \
          "phemex https://api.phemex.com/public/time" \
          "mexc https://api.mexc.com/api/v3/ping" \
-         "bitfinex https://api-pub.bitfinex.com/v2/platform/status"; do
+         "kucoin https://api.kucoin.com/api/v1/timestamp"; do
     set -- $u
     r=$(curl -s -o /dev/null -m 10 -w '%{http_code} %{time_connect}' "$2" || echo "000 -")
     [ "${r%% *}" = "200" ] && ok "$1 reachable (TCP connect ${r#* }s)" || ko "$1 unreachable ($r)"
@@ -213,6 +213,13 @@ cmd_metrics() {
 
 cmd_report() {
     remote "curl -fsS -m 5 http://127.0.0.1:$ENGINE_PORT/metrics" | python3 "$ROOT/scripts/market_report.py"
+}
+
+cmd_run_report() {
+    # Report on a live run over a window (--start, --end): Prometheus, PostgreSQL and the
+    # engine logs, read on the server with its python3 (stdlib only; the script is piped).
+    remote "python3 - --prometheus http://127.0.0.1:$PROMETHEUS_PORT \
+        --docker-prefix='$REMOTE_SUDO' $*" < "$ROOT/scripts/run_report.py"
 }
 
 cmd_netcut() {
@@ -368,6 +375,7 @@ usage() {
     sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'
     echo "Commands: check sync env-init env-edit deploy test test-live bench telegram-test"
     echo "          telegram-chat-id db-shell db-summary health metrics report"
+    echo "          run-report --start TIME|DURATION [--end TIME]"
     echo "          grafana-check grafana-password tunnel"
     echo "          record [options] recordings record-stop replay FILE [options] pull-recording FILE"
     echo "          netcut [seconds] status logs down restart ssh"
@@ -394,6 +402,7 @@ main() {
         health) cmd_health ;;
         metrics) cmd_metrics ;;
         report) cmd_report ;;
+        run-report) cmd_run_report "$@" ;;
         netcut) cmd_netcut "$@" ;;
         grafana-check) cmd_grafana_check "$@" ;;
         grafana-password) cmd_grafana_password ;;

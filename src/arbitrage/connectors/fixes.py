@@ -82,3 +82,26 @@ class MexcSpotFixes:
 
     async def fetch_markets(self: Any, params: dict[str, Any] | None = None) -> Any:
         return await self.fetch_spot_markets(params or {})
+
+
+class KucoinSpotFixes:
+    """KuCoin: heartbeat at half the interval the server asks for.
+
+    The public token endpoint returns ``pingInterval`` (18000 ms) and the documentation
+    asks clients to "send a ping at least once every pingInterval seconds", adding that
+    "some users implement a heartbeat cycle of 9 seconds for higher reliability"
+    (https://www.kucoin.com/docs-new/websocket-api/base-info/introduction, checked
+    2026-11-26). ccxt 4.5.93 (pro/kucoin.py, ``negotiate_helper``) sets the client's
+    ``keepAlive`` to ``pingInterval`` and its ping loop sleeps that long before each ping,
+    so every ping would arrive at, or just after, the limit. The interval is halved.
+    """
+
+    async def negotiate_helper(
+        self: Any, private_channel: Any, connect_id: str, params: dict[str, Any] | None = None
+    ) -> Any:
+        url = await super().negotiate_helper(private_channel, connect_id, params or {})  # type: ignore[misc]
+        if url is not None:
+            client = self.client(url)
+            if client.keepAlive:
+                client.keepAlive = client.keepAlive // 2
+        return url

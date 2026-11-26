@@ -38,7 +38,11 @@ from arbitrage.connectors.base import MarketDataConnector, MarketDataSink
 from arbitrage.connectors.convert import MalformedBookError, book_from_ccxt
 from arbitrage.connectors.exchanges import GapRecovery
 from arbitrage.connectors.guards import GuardFactory, SequenceGuard
-from arbitrage.connectors.markets import MarketMismatchError, market_spec_from_ccxt
+from arbitrage.connectors.markets import (
+    MarketMismatchError,
+    MarketNotListedError,
+    market_spec_from_ccxt,
+)
 from arbitrage.logs import get_logger
 from arbitrage.models import (
     ConnectorEvent,
@@ -178,6 +182,9 @@ class CcxtConnector(MarketDataConnector):
         self._last_message_mono_ns: int | None = None
         self._last_error: str | None = None
         self._resyncs: dict[str, deque[int]] = {s: deque() for s in self._symbols}
+        # Symbols the exchange did not list at the last market discovery: their books keep
+        # the NOT_LISTED reason across sessions (docs/DECISIONS.md D21).
+        self._not_listed: frozenset[str] = frozenset()
         # Per-session state, reset by _supervise for every new ccxt instance.
         self._guard: SequenceGuard | None = None
         self._market_ids: dict[str, str] = {}  # exchange market id -> unified symbol
@@ -296,7 +303,7 @@ class CcxtConnector(MarketDataConnector):
         self, exchange: CcxtExchange, reason: InvalidationReason, detail: str
     ) -> None:
         # Invalidate first, before any await, so no consumer can use a dead book.
-        for symbol in self._symbols:
+        for symbol in self._listed_symbols():
             self._sink.on_book_invalidated(self._exchange, symbol, reason, detail)
         if reason is not InvalidationReason.STOPPED:
             self._last_error = detail
@@ -329,8 +336,12 @@ class CcxtConnector(MarketDataConnector):
                     "exchange_release_failed", resource=name, error=f"{type(exc).__name__}: {exc}"
                 )
 
+    def _listed_symbols(self) -> list[str]:
+        return [symbol for symbol in self._symbols if symbol not in self._not_listed]
+
     def _discover_markets(self, markets: Mapping[str, Any], precision_mode: object) -> list[str]:
         specs: list[MarketSpec] = []
+        not_listed: set[str] = set()
         for symbol in self._symbols:
             try:
                 spec = market_spec_from_ccxt(
@@ -340,18 +351,24 @@ class CcxtConnector(MarketDataConnector):
                     ccxt_precision_mode=precision_mode,
                 )
             except MarketMismatchError as exc:
+                # Not listed: a fact about the exchange, the market is not monitored there.
+                # Otherwise (inactive, unexpected market): the book is unusable.
+                if isinstance(exc, MarketNotListedError):
+                    reason = InvalidationReason.NOT_LISTED
+                    not_listed.add(symbol)
+                else:
+                    reason = InvalidationReason.UNAVAILABLE
                 detail = str(exc)
-                self._sink.on_book_invalidated(
-                    self._exchange, symbol, InvalidationReason.UNAVAILABLE, detail
-                )
+                self._sink.on_book_invalidated(self._exchange, symbol, reason, detail)
                 self._emit(
                     ConnectorEventKind.SYMBOL_UNAVAILABLE,
                     symbol=symbol,
-                    reason=InvalidationReason.UNAVAILABLE,
+                    reason=reason,
                     detail=detail,
                 )
                 continue
             specs.append(spec)
+        self._not_listed = frozenset(not_listed)
         self._market_ids = {spec.market_id: spec.symbol for spec in specs}
         if specs:
             self._sink.on_markets(self._exchange, specs)
@@ -459,7 +476,7 @@ class CcxtConnector(MarketDataConnector):
         market_id, detail = gap
         symbol = self._market_ids.get(market_id)
         detail = f"{symbol or market_id or self._exchange}: {detail}"
-        for affected in (symbol,) if symbol else self._symbols:
+        for affected in (symbol,) if symbol else self._listed_symbols():
             self._resync(affected, InvalidationReason.SEQUENCE_GAP, detail)
         self._restart = _SessionRestart(InvalidationReason.SEQUENCE_GAP, detail)
         self._restart_event.set()

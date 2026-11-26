@@ -7,7 +7,8 @@ more than ``disconnect_alert_after_s``, a book unusable for more than
 network outage, which the six exchanges notice a few seconds apart, then sends one message
 for the disconnections and one for the reconnections instead of twelve. ``flush`` sends a
 pending group at once (at shutdown). A book is not reported while its exchange is
-disconnected: the exchange alert covers it.
+disconnected: the exchange alert covers it. A market that the exchange does not list is not
+monitored there and never reported (docs/DECISIONS.md D21).
 """
 
 from __future__ import annotations
@@ -102,18 +103,21 @@ class SystemAlerts:
                             )
                         )
                 continue
-            if entry.exchange not in connected:
+            if entry.exchange not in connected or entry.not_listed:
                 if outage is not None and not outage.alerted:
-                    del self._books[key]  # covered by the exchange alert
+                    del self._books[key]  # covered by the exchange alert, or not monitored
                 continue
             if outage is None:
                 outage = self._books[key] = _Outage(now)
             if not outage.alerted and now - outage.since_mono_ns >= self._book_ns:
                 outage.alerted = True
+                freshness = self._store.freshness(entry, now)
                 if entry.invalid_reason is not None:
                     reason = entry.invalid_reason.value
-                elif self._store.freshness(entry, now) is Freshness.STALE:
+                elif freshness is Freshness.STALE:
                     reason = "stale"
+                elif freshness is Freshness.LAGGING:
+                    reason = "stream late"
                 else:
                     reason = "crossed or empty"
                 changes.append(

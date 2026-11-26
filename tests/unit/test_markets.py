@@ -5,7 +5,11 @@ from decimal import Decimal
 import pytest
 from ccxt.base.decimal_to_precision import SIGNIFICANT_DIGITS, TICK_SIZE
 
-from arbitrage.connectors.markets import MarketMismatchError, market_spec_from_ccxt
+from arbitrage.connectors.markets import (
+    MarketMismatchError,
+    MarketNotListedError,
+    market_spec_from_ccxt,
+)
 from arbitrage.market_registry import MarketRegistry
 from arbitrage.models import MarketSpec, PrecisionMode
 from tests.helpers import ccxt_market
@@ -76,13 +80,16 @@ def test_amount_mode_follows_the_exchange_mode_elsewhere() -> None:
     ],
 )
 def test_mismatching_markets_are_rejected(market: object, message: str) -> None:
-    with pytest.raises(MarketMismatchError, match=message):
+    with pytest.raises(MarketMismatchError, match=message) as error:
         market_spec_from_ccxt(
             exchange="test",
             symbol="BTC/USDT",
             market=market,  # type: ignore[arg-type]
             ccxt_precision_mode=TICK_SIZE,
         )
+    # Only a missing market means "not listed" (not monitored there, D21); the other
+    # cases are markets that exist but cannot be used.
+    assert isinstance(error.value, MarketNotListedError) is (market is None)
 
 
 def test_unknown_precision_mode_is_rejected() -> None:

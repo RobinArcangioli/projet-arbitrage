@@ -16,7 +16,7 @@ from types import MappingProxyType
 from typing import Any
 
 from arbitrage.config import ExchangeId
-from arbitrage.connectors.fixes import MexcSpotFixes
+from arbitrage.connectors.fixes import KucoinSpotFixes, MexcSpotFixes
 from arbitrage.connectors.guards import GuardFactory, MexcDepthVersionGuard
 
 
@@ -64,7 +64,14 @@ class ExchangeProfile:
 #   * Connections: valid 24 h; the server pings every 20 s and disconnects without a pong
 #     within 1 minute (ccxt answers pings automatically); max 5 incoming messages per
 #     second, 1024 streams per connection, 300 connection attempts per 5 minutes per IP.
-#     ccxt opens one connection per watched symbol here (3 connections), well within limits.
+#   * One connection for every symbol (``streamLimits``). ccxt 4.5.93 (pro/binance.py,
+#     ``stream``) otherwise opens a new connection for each watched symbol, up to 50. A
+#     quiet market then has a connection of its own that delivers nothing while its book
+#     does not change, so the book is stale after detection.max_book_age_ms (D11: a quiet
+#     book stays usable only while every connection of its exchange delivers frames). With
+#     13 connections, the TRX/USDT book was stale 16 % of the time (2026-11-26). ccxt
+#     sends the subscriptions one by one at its WebSocket cost of 5 (``options.ws.cost``)
+#     on the exchange's 50 ms token bucket: 4 messages a second, within the limit of 5.
 BINANCE = ExchangeProfile(
     exchange=ExchangeId.BINANCE,
     ccxt_id="binance",
@@ -75,6 +82,7 @@ BINANCE = ExchangeProfile(
             "fetchMarkets": {"types": ["spot"]},
             "watchOrderBookRate": "100",
             "watchOrderBookLimit": 1000,
+            "streamLimits": {"spot": 1},  # every symbol on one connection (see above)
         }
     ),
     watch_limit=None,
@@ -108,7 +116,7 @@ BINANCE = ExchangeProfile(
 #     requests per connection per hour; "The connection will break automatically if the
 #     subscription is not established or data has not been pushed for more than 30
 #     seconds" — the client sends the text 'ping' when idle (ccxt: every 18 s) and expects
-#     'pong'. Fewer than 30 depth channels per connection are recommended (we use 3).
+#     'pong'. Fewer than 30 depth channels per connection are recommended (we use 13).
 OKX = ExchangeProfile(
     exchange=ExchangeId.OKX,
     ccxt_id="okx",
@@ -207,15 +215,27 @@ PHEMEX = ExchangeProfile(
 #     previous toVersion + 1" or reinitialise): implemented by fixes.MexcSpotFixes and
 #     guards.MexcDepthVersionGuard, because ccxt neither aligns straddling pushes nor
 #     detects gaps. GET /api/v3/depth: weight 1, limit max 5000.
-#   * Connections: "One ws connection supports a maximum of 30 subscriptions"; valid for
-#     no more than 24 hours; closed after 30 s without a valid subscription and after one
-#     minute without data; client ping {"method": "PING"} (ccxt sends {"method": "ping"}
-#     every 8 s); "The Websocket limits is: 100times/s".
+#   * The procedure caches pushes, then fetches the snapshot; it sets no number of pushes
+#     to wait for. ccxt 4.5.93 (pro/mexc.py, handle_order_book) fetches it only once
+#     ``snapshotDelay`` pushes are cached, 25 by default: a quiet market (TRX/USDT,
+#     2026-11-26) did not reach 25 pushes within connectors.initial_sync_timeout_s, and
+#     its timeout restarted the whole MEXC session every 30 s. With 0, the snapshot is
+#     requested on the first push: 13 books synchronised in 5 to 6 s in 3 runs, and none of
+#     the 39 snapshots was older than the cached pushes (step 6 refetches it if it is).
+#   * Connections: "One ws connection supports a maximum of 30 subscriptions" (we use 13);
+#     valid for no more than 24 hours; closed after 30 s without a valid subscription and
+#     after one minute without data; client ping {"method": "PING"} (ccxt sends
+#     {"method": "ping"} every 8 s); "The Websocket limits is: 100times/s".
 MEXC = ExchangeProfile(
     exchange=ExchangeId.MEXC,
     ccxt_id="mexc",
     ccxt_options=MappingProxyType(
-        {"defaultType": "spot", "watchOrderBook": {"frequency": "100ms"}}
+        {
+            "defaultType": "spot",
+            # snapshotDelay 0: request the REST snapshot on the first cached push, not
+            # after 25 of them (ccxt's default, see the note above).
+            "watchOrderBook": {"frequency": "100ms", "snapshotDelay": 0},
+        }
     ),
     watch_limit=None,
     ccxt_mixins=(MexcSpotFixes,),
@@ -261,6 +281,59 @@ BITFINEX = ExchangeProfile(
     ),
 )
 
+# KuCoin (Classic spot API) — public channels, no API key.
+# Sources (checked 2026-11-26):
+#   https://www.kucoin.com/docs-new/websocket-api/base-info/introduction
+#   https://www.kucoin.com/docs-new/websocket-api/base-info/get-public-token-spot-margin
+#   https://www.kucoin.com/docs-new/3470070w0 (Orderbook - Level 50)
+#   https://www.kucoin.com/docs-new/3470068w0 (Orderbook - Increment)
+#   https://www.kucoin.com/docs-new/rest/spot-trading/market-data/get-full-orderbook
+#   https://www.kucoin.com/docs-new/rate-limit-rule-classic
+# Facts relied upon:
+#   * Connection: POST https://api.kucoin.com/api/v1/bullet-public ("api-channel: Public",
+#     "api-permission: NULL", weight 10) returns a token and instanceServers [{endpoint,
+#     pingInterval: 18000, pingTimeout: 10000}]; ccxt connects to
+#     <endpoint>?token=...&connectId=... (pro/kucoin.py, negotiate_helper). "The token is
+#     valid for only 24 hours, and a single connection is expected to be disconnected
+#     after 24 hours"; every session of the connector asks for a new token.
+#   * Channel "/spotMarket/level2Depth50:{symbol}": "The system will return the 50 best
+#     ask/bid orders data", "Push frequency: once every 100ms", "If there is no change in
+#     the market, data will not be pushed". Data: asks and bids as [price, size], and
+#     ``timestamp``, "Timestamp of matching-engine last execution" (ms). Every push is a
+#     complete top-50 book (ccxt resets the book on each one): no sequence, no snapshot,
+#     no gap is possible.
+#   * Not used: "/market/level2" (increments). Its "Calibration procedure" starts from
+#     "Get Full OrderBook" (GET /api/v3/market/orderbook/level2), an "api-channel: Private"
+#     endpoint that needs an API key (none in phase 1); ccxt 4.5.93 also skips the
+#     documented continuity check "sequenceStart(new) < = sequenceEnd+1(old)".
+#   * Heartbeat: clients must "send a ping at least once every pingInterval seconds"
+#     (18 s); fixes.KucoinSpotFixes pings every 9 s, as the documentation suggests.
+#   * Limits: at most 800 concurrent connections (public: counted by IP), "100 messages
+#     per 10 seconds" from the client per connection, at most 400 spot topics per
+#     connection (we use 1 connection, 13 topics). Public REST pool: 2000/30s per IP; when
+#     exceeded, "HTTP code 429 with error code 429000". Load-balancing switches may close
+#     connections "at most once or twice per week".
+#   * Markets: spot symbols only (GET /api/v2/symbols, public), e.g. "BTC-USDT". Ticker
+#     fees are not loaded: fees come from config/fees.yaml.
+KUCOIN = ExchangeProfile(
+    exchange=ExchangeId.KUCOIN,
+    ccxt_id="kucoin",
+    ccxt_options=MappingProxyType(
+        {
+            "defaultType": "spot",
+            "fetchMarkets": {"types": ["spot"], "fetchTickersFees": False},
+            "watchOrderBook": {"spotMethod": "/spotMarket/level2Depth50"},
+        }
+    ),
+    watch_limit=50,
+    ccxt_mixins=(KucoinSpotFixes,),
+    docs=(
+        "https://www.kucoin.com/docs-new/3470070w0",
+        "https://www.kucoin.com/docs-new/websocket-api/base-info/introduction",
+        "https://www.kucoin.com/docs-new/rate-limit-rule-classic",
+    ),
+)
+
 PROFILES: Mapping[ExchangeId, ExchangeProfile] = MappingProxyType(
-    {p.exchange: p for p in (BINANCE, OKX, BYBIT, PHEMEX, MEXC, BITFINEX)}
+    {p.exchange: p for p in (BINANCE, OKX, BYBIT, PHEMEX, MEXC, BITFINEX, KUCOIN)}
 )

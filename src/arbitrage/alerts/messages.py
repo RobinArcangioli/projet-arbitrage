@@ -26,6 +26,7 @@ EXCHANGE_NAMES = {
     "phemex": "Phemex",
     "mexc": "MEXC",
     "bitfinex": "Bitfinex",
+    "kucoin": "KuCoin",
 }
 _LIMITS = {
     SizeLimit.PROFITABILITY: "profitability",

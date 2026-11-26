@@ -2,7 +2,8 @@
 ``storage.spread_sample_hz`` (specification section 6.6), on whole multiples of the period
 (UTC wall clock): every pair of one sample shares the same ``sampled_at``.
 
-A pair that cannot be evaluated at that instant is recorded with a NULL ``net_bps``. Each
+A pair that cannot be evaluated at that instant is recorded with a NULL ``net_bps``. A pair
+with a market that one of its exchanges does not list is not recorded at all (D21). Each
 instant is sampled once, even when the event loop wakes the sampler slightly early.
 """
 

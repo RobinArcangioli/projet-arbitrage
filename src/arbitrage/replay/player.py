@@ -1,9 +1,9 @@
 """Replay driver: the recorded events, in order, on a replay clock.
 
 For each record the player moves the ``ReplayClock`` to the record's time, hands the record
-to its exchange feed (frame to a ccxt client, markets or REST snapshot to the instance
-waiting for it, session boundary) and then lets every task that became ready run before
-the next record (``settle``). The detection engines are ticked on the same clock every
+to its exchange feed (frame to a ccxt client, markets, REST snapshot or connection token to
+the instance waiting for it, session boundary) and then lets every task that became ready
+run before the next record (``settle``). The detection engines are ticked on the same clock every
 ``TICK_INTERVAL_S`` of replayed time, like the production timer.
 
 Sessions follow the recording. A connector's backoff sleep ends when the recording starts
@@ -179,12 +179,19 @@ class ReplayInstance:
         self.feed = feed
         self.session = session
         self.clients: dict[str, ReplayClient] = {}
+        self._token_index: int | None = None  # last token record of the session taken
 
     async def markets(self) -> list[dict[str, Any]]:
         return await self.feed.markets(self.session)
 
     async def order_book(self, symbol: str) -> Any:
         return await self.feed.order_book(self.session, symbol)
+
+    async def token(self) -> Any:
+        self._token_index, record = await self.feed.token(self.session, self._token_index)
+        if "err" in record:
+            raise ccxt.NetworkError(f"recorded error: {record['err']}")
+        return record["r"]
 
     def on_client(self, client: ReplayClient) -> None:
         self.clients[client.url] = client
@@ -213,6 +220,8 @@ class ExchangeFeed:
         self.stats = FeedStats()
         self._markets: dict[int, asyncio.Future[list[dict[str, Any]]]] = {}
         self._books: dict[tuple[int, str], asyncio.Queue[Record]] = {}
+        self._tokens: dict[int, list[Record]] = {}
+        self._token_released = asyncio.Event()
         self._next_session = asyncio.Event()
         self._waiter: asyncio.Future[None] | None = None
 
@@ -251,6 +260,21 @@ class ExchangeFeed:
             raise ccxt.NetworkError(f"recorded error: {record['err']}")
         return record["r"]
 
+    async def token(self, session: int, after: int | None) -> tuple[int, Record]:
+        """A token record of the session, with its index in the session.
+
+        An instance's first request (``after`` None) gets the latest token released so far:
+        an instance that the replay restarted on its own goes on with the address the
+        recording uses. A later request of the same instance (ccxt asks again when the
+        token has expired) waits for the next token of the session.
+        """
+        tokens = self._tokens.setdefault(session, [])
+        wanted = 0 if after is None else after + 1
+        while len(tokens) <= wanted:
+            await self._token_released.wait()  # replaced by a new event at each release
+        index = len(tokens) - 1 if after is None else wanted
+        return index, tokens[index]
+
     # -- player side ---------------------------------------------------------------------
 
     def start_session(self, session: int) -> None:
@@ -284,6 +308,11 @@ class ExchangeFeed:
 
     def release_order_book(self, session: int, symbol: str, record: Record) -> None:
         self._book_queue(session, symbol).put_nowait(record)
+
+    def release_token(self, session: int, record: Record) -> None:
+        self._tokens.setdefault(session, []).append(record)
+        released, self._token_released = self._token_released, asyncio.Event()
+        released.set()
 
     def frame(self, record: Record) -> None:
         self.stats.frames += 1
@@ -445,6 +474,8 @@ class Player:
             feed.frame(record)
         elif kind == "rest":
             feed.release_order_book(record["n"], record["s"], record)
+        elif kind == "token":
+            feed.release_token(record["n"], record)
         elif kind == "markets":
             feed.release_markets(record["n"], record["markets"])
         elif kind == "session":

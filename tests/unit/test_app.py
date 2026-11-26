@@ -12,7 +12,7 @@ import pytest
 from arbitrage import __main__ as entrypoint
 from arbitrage.app import Application
 from arbitrage.clock import Clock, SystemClock
-from arbitrage.config import AppConfig, ConfigError, ExchangeId, Settings
+from arbitrage.config import EXCLUDED_EXCHANGES, AppConfig, ConfigError, ExchangeId, Settings
 from arbitrage.connectors import factory as factory_module
 from arbitrage.connectors.base import MarketDataConnector, MarketDataSink
 from arbitrage.connectors.factory import build_connectors
@@ -182,9 +182,10 @@ def test_enabled_exchange_without_connector_is_rejected(monkeypatch: pytest.Monk
 
 
 def test_every_enabled_exchange_gets_a_connector() -> None:
-    config = make_config(exchanges={e.value: {"enabled": True} for e in ExchangeId})
+    allowed = [e.value for e in ExchangeId if e not in EXCLUDED_EXCHANGES]
+    config = make_config(exchanges={exchange: {"enabled": True} for exchange in allowed})
     connectors = build_connectors(config, sink=RecordingSink(), clock=SystemClock())
-    assert [c.exchange for c in connectors] == [e.value for e in ExchangeId]
+    assert [c.exchange for c in connectors] == allowed
     assert all(c.symbols == ("BTC/USDT", "ETH/USDT", "SOL/USDT") for c in connectors)
 
 

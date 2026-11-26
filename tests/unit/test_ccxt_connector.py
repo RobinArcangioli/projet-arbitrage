@@ -366,9 +366,41 @@ async def test_unavailable_symbol_is_skipped(harness: Harness) -> None:
     await wait_until(lambda: len(harness.sink.updates) == 1)
 
     unavailable = harness.sink.events_of(ConnectorEventKind.SYMBOL_UNAVAILABLE)
-    assert [e.symbol for e in unavailable] == ["ETH/USDT"]
+    assert [(e.symbol, e.reason) for e in unavailable] == [
+        ("ETH/USDT", InvalidationReason.UNAVAILABLE)  # listed but inactive: unusable
+    ]
     assert harness.current.watch_calls["ETH/USDT"] == 0
     await connector.stop()
+
+
+async def test_unlisted_symbol_stays_not_listed_across_sessions(harness: Harness) -> None:
+    harness.markets = {"BTC/USDT": MARKETS["BTC/USDT"]}
+    connector = await _started(harness)
+    harness.current.push("BTC/USDT", GOOD_BOOK, ccxt.NetworkError("connection reset"))
+    await harness.wait_sessions(2)
+    await wait_until(
+        lambda: len(harness.sink.events_of(ConnectorEventKind.SYMBOL_UNAVAILABLE)) == 2
+    )
+    unavailable = harness.sink.events_of(ConnectorEventKind.SYMBOL_UNAVAILABLE)
+    assert {(e.symbol, e.reason) for e in unavailable} == {
+        ("ETH/USDT", InvalidationReason.NOT_LISTED)
+    }
+    assert "ETH/USDT is not listed on binance" in (unavailable[0].detail or "")
+    # The end of a session invalidates the listed books only: the unlisted one keeps its
+    # reason, so it is never reported as disconnected.
+    assert [i.symbol for i in harness.sink.invalidations_of(InvalidationReason.DISCONNECTED)] == [
+        "BTC/USDT"
+    ]
+    assert harness.exchanges[0].watch_calls["ETH/USDT"] == 0
+
+    harness.markets = MARKETS  # listed later: watched from the next session on
+    harness.current.push("BTC/USDT", ccxt.NetworkError("connection reset again"))
+    await harness.wait_sessions(3)
+    harness.current.push("ETH/USDT", GOOD_BOOK)
+    await wait_until(lambda: harness.current.watch_calls["ETH/USDT"] >= 1)
+    await connector.stop()
+    stopped = harness.sink.invalidations_of(InvalidationReason.STOPPED)
+    assert {i.symbol for i in stopped} == set(SYMBOLS)
 
 
 async def test_no_available_symbol_backs_off(harness: Harness) -> None:

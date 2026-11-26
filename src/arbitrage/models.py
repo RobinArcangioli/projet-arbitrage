@@ -111,7 +111,8 @@ class InvalidationReason(StrEnum):
     CROSSED_BOOK = "crossed_book"
     STALE_STREAM = "stale_stream"  # no message / no book update within a silence timeout
     MALFORMED = "malformed"
-    UNAVAILABLE = "unavailable"  # market not listed / not active on the exchange
+    UNAVAILABLE = "unavailable"  # market inactive or not the expected one on the exchange
+    NOT_LISTED = "not_listed"  # the exchange does not list the market: not monitored there
     STOPPED = "stopped"
 
 

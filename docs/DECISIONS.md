@@ -31,6 +31,9 @@ Retained exchanges: Binance, OKX, Bybit, Phemex, MEXC, Bitfinex — all enabled 
 connectors exist (milestone 2). Bitstamp does not list `SOL/USDT` (checked 2026-11-23)
 and was removed. Bitfinex lists all three USDT pairs.
 
+Bitfinex is excluded since 2026-11-26 (D19) and KuCoin was added the same day (D20):
+six exchanges are monitored.
+
 ## D3 — Prices arrive from ccxt as floats, converted once to `Decimal`
 
 ccxt parses the exchanges' decimal strings into Python floats (e.g.
@@ -151,6 +154,10 @@ significant digits (5), the other exchanges as tick sizes.
 MEXC's market loading in ccxt also queries the futures API (contract.mexc.com); it is
 restricted to spot so that a futures API failure cannot block spot books.
 
+- Completed by D21: a market the exchange does not list at all is reported as
+  `not_listed` and is not monitored there; inactive or mismatching markets stay
+  `symbol_unavailable`.
+
 ## D11 — Book freshness judged by connection liveness (2026-11-23)
 
 Spec §3.4 requires both books of an opportunity to be fresh: age < `max_book_age_ms`
@@ -177,13 +184,16 @@ Otherwise it is `stale` and excluded. The rule is implemented once in
 - Liveness is tracked per connection (URL of the ccxt client). ccxt gives each binance
   subscription its own connection (`stream()` in `ccxt/pro/binance.py`), so the exchange
   is considered alive only since the oldest last frame among its connections: one silent
-  connection removes the `quiet` allowance for the whole exchange.
+  connection removes the `quiet` allowance for the whole exchange. Since D22, Binance
+  uses one connection for all its symbols, as the other exchanges do.
 - A dead connection still excludes its books within `max_book_age_ms`, as before.
 - Remaining risk: a single subscription stopped by the exchange while the connection keeps
   carrying others would be noticed only after `book_silence_timeout_s` (session restart).
   Phemex republishes every book at least every 60 s (snapshot) and OKX about every 60 s
   (empty update), which keeps that limit meaningful.
 - `/health` shows each book's `freshness`.
+- Completed by D18: a delayed stream passes both checks, so the lag measured against the
+  exchange timestamp is checked as well.
 
 ## D12 — Detection engine conventions (2026-11-23)
 
@@ -395,8 +405,8 @@ Otherwise it is `stale` and excluded. The rule is implemented once in
     levels);
   - the connector events.
 
-  The format is versioned (`format: 1`) and described in
-  `src/arbitrage/replay/recording.py`. The recorder sends no alert and writes nothing to
+  The format is versioned (`format: 1`; `format: 2` since D23 adds KuCoin's connection
+  token) and described in `src/arbitrage/replay/recording.py`. The recorder sends no alert and writes nothing to
   the database.
   - Size: about 65 to 75 kB per second for 6 exchanges × 3 symbols, about 250 MB an
     hour.
@@ -466,9 +476,281 @@ Otherwise it is `stale` and excluded. The rule is implemented once in
   - `min_net_profit_usdt` also applies. At the reference size it requires a net spread
     of about 10 bps (5 USDT on 5,000 USDT), so lower thresholds give the same
     opportunities. The report says so.
-- **Tests.** `tests/fixtures/recording_6x3_20s.jsonl.gz` (20 s recorded on the VPS)
+- **Tests.** `tests/fixtures/recording_6x3_20s.jsonl.gz` (20 s of the six exchanges
+  recorded on the VPS on 2026-11-26, after D23; it replaced the 2026-11-25 recording,
+  whose Binance frames came from one connection per symbol and which had no KuCoin)
   checks that:
   - every live book is rebuilt identically;
   - a removed Binance update is a sequence gap that resyncs the book;
-  - with Binance BTC prices raised by 2 %, the replay gives exactly one opportunity, two
-    Telegram messages and one database row.
+  - with Binance BTC prices lowered by 2 %, the replay gives exactly one opportunity, two
+    Telegram messages and one database row. (Raised by 2 % until D23. In the new
+    recording, Binance's 20 best BTC bids held about 4,000 USDT for a moment, less than
+    the 5,000 USDT reference size: the pair could not be evaluated and the opportunity
+    closed. Lowering the prices uses Binance's asks and OKX's bids instead, which always
+    hold more than 5,000 USDT in that recording.)
+
+## D17 — End-to-end verification by a live run (2026-11-25)
+
+*Refines specification §11 (milestone 6) and §12.*
+
+- **Live run instead of staged events** (project owner's choice). The end-to-end check is
+  a 12-hour run on the VPS against the live market. No opportunity is simulated and no
+  network cut is provoked during the run. Criteria the run does not exercise, such as a
+  simulated cut, are covered by earlier measurements and the test suite, and can be
+  tested separately afterwards. Results: [PHASE1_REPORT.md](PHASE1_REPORT.md).
+- **Run report** (`scripts/run_report.py`, `make vps-run-report START=… END=…`). It runs on
+  the Docker host with the standard library only. It reads Prometheus, PostgreSQL
+  (`docker compose exec postgres psql`) and the engine logs over the window, so any run
+  can be summarised later without redeploying.
+  - Counters are summed from their raw samples. A labelled series created inside the
+    window (the first opportunity of a pair, the first reconnection of an exchange)
+    counts in full; `increase()` would miss its first value.
+  - Engine restarts are found as resets of `arb_engine_update_seconds_count`, which the
+    engine always exposes. After a restart every series counts from 0 again, even one
+    already past its value before the restart.
+  - Rate-limit and ban messages are searched in the logs with the wordings of ccxt and
+    the exchanges (HTTP 429 and 418, `RateLimitExceeded`, `DDoSProtection`, "rate
+    limit", "too many requests/visits").
+
+## D18 — Delayed streams excluded (2026-11-26)
+
+*Completes D11 and specification §3.4. Found in the 12-hour run (PHASE1_REPORT.md §1).*
+
+- **Problem.** At 00:15:40 the MEXC frames kept arriving, but 3.8 to 8.9 s late. The
+  MEXC books had been received 0.4 to 0.6 s before, so they passed the freshness rule
+  of D11. Their prices were several seconds old, and two false opportunities were
+  alerted at 00:15:49. Only the exchange timestamp shows such a delay.
+- **Rule.** `detection.max_exchange_lag_ms` (1000 ms). The lag of an update is the
+  local UTC receive time minus the exchange timestamp it carries
+  (`OrderBook.exchange_latency_ms`). A book that is fresh by D11 becomes `lagging`, and
+  is excluded, when either:
+  - its last update had a lag above the bound. It stays excluded until an update arrives
+    in time, even once the stream has caught up, because nothing proves that it did; or
+  - any book of the same exchange received an update with a lag above the bound within
+    `max_book_age_ms`. The connection is late, so a quiet book on it may hide changes
+    not received yet. Exchanges with several connections are treated as one, as for the
+    liveness of D11.
+- **Value.** 1 s. During the run, p99 lags were 139 to 388 ms (PHASE1_REPORT.md §3).
+  Outside the 00:15:40 event, about 12 updates in 12 hours were above 1 s. The bound
+  equals a bucket of `arb_exchange_latency_seconds`, so late updates can be counted
+  from the histogram.
+- **Updates without a timestamp.** REST snapshots (D4) carry none and are not checked
+  themselves; the exchange-wide check still applies to them. An exchange whose book
+  messages never carry a timestamp cannot be checked at all, and cannot be enabled
+  (D19).
+- **First book of a synchronisation** (added by D22). Its own lag is not checked either:
+  Phemex's subscription snapshot carries the time of the book's last change, seconds old
+  on a quiet market. The exchange-wide check still applies to it, and the next update of
+  the book is checked.
+- **Clock offset.** The lag includes any offset between the server clock and the
+  exchange's clock. A negative lag counts as no lag; `arb_negative_latency` counts
+  them (none in the run).
+- **Where it shows.** `BookStore.freshness` returns `lagging` and `is_valid` is false.
+  The detection engine, `arb_book_valid`, `/health` and the system alerts use
+  `is_valid`. `/health` also shows `lag_ms` per book and `lagging` per exchange. A
+  book of a connected exchange excluded for longer than `book_invalid_alert_after_s`
+  gives the system alert "book unusable (stream late)".
+
+## D19 — Bitfinex excluded (2026-11-26)
+
+*Decision of the project owner. Changes D2.*
+
+Bitfinex sends no timestamp with its order book data, so the checks that need one
+cannot be made for it: the delayed-stream check (D18) and the latency per exchange
+(specification §13). It is excluded: `EXCLUDED_EXCHANGES` in `config.py` makes the
+configuration refuse `bitfinex: { enabled: true }`, and the error message names
+[EXCLUDED_EXCHANGES.md](EXCLUDED_EXCHANGES.md). That file gives the reason, the
+documentation checked (including the optional `TIMESTAMP` flag, which is not used), the
+consequences, and the conditions for re-enabling the exchange.
+
+- The connector code is kept, and still covered by the unit tests, but cannot run. This keeps the exclusion
+  reversible.
+- When an older recording contains Bitfinex data, the replay leaves it out.
+- Five exchanges remained (15 books, 60 ordered pairs) until KuCoin was added (D20).
+
+## D20 — KuCoin added (2026-11-26)
+
+*Decision of the project owner, to replace Bitfinex (D19). Changes D2.*
+
+KuCoin spot is the sixth exchange, through ccxt with public data only. The facts relied
+upon, with their sources, are in `connectors/exchanges.py` (profile `KUCOIN`).
+
+- **Order book channel: `/spotMarket/level2Depth50`.** Every push is a complete book of
+  the 50 best levels, sent at most every 100 ms when the book changes. It carries
+  `timestamp`, documented as "Timestamp of matching-engine last execution", which the
+  delayed-stream check (D18) uses. No sequence and no REST snapshot are involved, so no
+  gap can occur.
+- **Not the incremental channel `/market/level2`.** Its documented calibration starts from
+  "Get Full OrderBook", a private endpoint that needs an API key (excluded in phase 1).
+  ccxt 4.5.93 also does not check the documented sequence continuity of that channel.
+- **Heartbeat.** KuCoin asks for a ping "at least once every pingInterval seconds"
+  (18 s) and mentions 9 s "for higher reliability". ccxt pings exactly every
+  `pingInterval`, so `fixes.KucoinSpotFixes` halves it to 9 s.
+- **Fees.** VIP 0, "Spot Class A" (BTC, ETH and SOL): 0.1 % maker and taker, read on the
+  official fee page. From a French location the site suggested KuCoin EU, whose rates
+  were not checked. With MEXC at 0.05 %, the cheapest pairs still need about 27 bps of
+  gross gap for 10 bps net.
+- **Checks before enabling it** (2026-11-26, from the test server):
+  - REST and WebSocket reachable; public token without a key;
+  - 60 s on the Level 50 channel: lag p50 129 to 146 ms, p99 139 to 233 ms, none
+    above 1 s;
+  - in the engine: the 18 books valid about 14 s after the start; KuCoin lag p50
+    120 ms and p99 212 ms over the first minutes;
+  - `make vps-test-live`: books consistent, timestamps present, prices within 1 % of
+    the other exchanges.
+- **Replay.** The replay fixture was recorded before KuCoin was added. Replays restrict
+  themselves to the recorded exchanges, so it still gave 15 books. KuCoin itself could
+  not be replayed until D23.
+
+## D21 — Markets not listed on an exchange (2026-11-26)
+
+*Needed by the assets of D22: Bybit does not list `TAO/USDT`. Completes D10.*
+
+A market that an exchange does not list is not monitored on that exchange. This is a fact
+about the exchange, not a failure, so it is kept apart from the failures:
+
+- **Recognised at market discovery** (D10, every session start): the symbol is missing
+  from the exchange's market list (`MarketNotListedError`). The book gets the reason
+  `not_listed`. A market that is listed but inactive, or that is not the expected market
+  (other quote, not spot), keeps the reason `unavailable`: a failure, reported as before.
+- **What changes for it:**
+  - the connector does not watch it. The end of a session leaves its reason in place, so
+    it is never reported as disconnected. It is looked up again at every session start,
+    so a market listed later is watched from the next session on;
+  - `/health` lists it under the exchange's `not_listed`, outside `books`, `books_valid`
+    and `books_total`: the status can be `ok`;
+  - no `arb_book_valid` series and no resynchronisation are counted for it;
+  - no "book unusable" system alert on Telegram;
+  - its pairs are not written to `spread_samples`. Otherwise every pair would get a NULL
+    sample each second: 10 rows a second for `TAO/USDT` on Bybit;
+  - the log line is a `symbol_not_listed` warning, not a `symbol_unavailable` error. The
+    `connector_events` row stays, with the reason `not_listed`.
+- **Detection** is unchanged. The pairs exist but can never be evaluated, so they never
+  open.
+- **Live tests.** `tests/integration/test_exchanges_live.py` lists the markets known not to
+  be listed (`NOT_LISTED`). It fails when that changes, so that the README stays right.
+
+## D22 — Thirteen assets (2026-11-26)
+
+*Decision of the project owner. Extends the assets of the specification (BTC, ETH, SOL).*
+
+The monitored assets are BTC, ETH, SOL, XRP, BNB, TRX, LINK, TAO, SUI, NEAR, ADA, AVAX
+and ARB, each against USDT on the six exchanges.
+
+- **Availability** (ccxt `load_markets` from the test server, 2026-11-26). Every market
+  is an active spot market on every exchange, except `TAO/USDT` on Bybit: it is absent
+  from `GET /v5/market/instruments-info`, so D21 applies. That gives 77 books and 380
+  ordered pairs (30 per asset, 20 for TAO).
+- **Fees** (`config/fees.yaml`, checked 2026-11-26):
+  - Binance: "Regular User" 0.1 %. None of the 13 pairs is in the "Spot Promotions"
+    list (searched coin by coin).
+  - OKX: "Regular user" 0.1 % taker. Its zero-fee list has no USDT pair.
+  - Bybit: VIP 0 0.1 %. None of the pairs is in a special zone (empty `symbolType`); the
+    "Adventure Zone" would cost 0.2 %.
+  - Phemex: `defaultTakerFee` 0.001 for the 13 products.
+  - KuCoin: all 13 are "Spot Class A", 0.1 %.
+  - MEXC: `takerCommission` 0.0005 for 12 symbols. `XRPUSDT` has 0, a zero-fee pair:
+    this is a per-market override, marked `to_verify` like the rest of MEXC.
+  - With 2 bps of rebalancing, 10 bps net needs about 32 bps of gross gap between two
+    exchanges at 0.1 %, 27 bps with MEXC, and 22 bps for `XRP/USDT` with MEXC.
+- **Quiet markets on MEXC.** ccxt 4.5.93 asks for the REST snapshot only after 25 pushes
+  have been cached (`snapshotDelay`). `TRX/USDT` did not get 25 pushes within
+  `initial_sync_timeout_s` (30 s). The timeout then restarted the whole MEXC session every
+  30 s, for all 13 books. MEXC's procedure sets no number of pushes to wait for, so the
+  profile sets `snapshotDelay` to 0: the snapshot is asked for on the first push. Over 3
+  runs, the 13 books were synchronised in 5 to 6 s, and none of the 39 snapshots was older
+  than the cached pushes. Step 6 of the procedure would fetch it again if it were.
+- **Quiet markets on Binance.** ccxt opened one connection per Binance symbol. A quiet
+  market (TRX, ADA, ARB) then has a connection of its own that delivers nothing while its
+  book does not change. The D11 allowance needs every connection to be alive, so these
+  books were `stale` up to 16 % of the time (TRX). All Binance books were also `lagging`
+  3.8 % of the time, with a p99 lag of 510 ms. The profile now sets
+  `streamLimits: {spot: 1}`: one connection for every symbol, as on the other exchanges.
+  ccxt sends the 13 subscriptions at 4 messages a second, under Binance's limit of 5.
+  Over the next 2 minutes, no Binance book was stale or late, and the Binance p99 lag
+  fell to 290 ms.
+- **Old timestamps in Phemex snapshots.** Phemex's subscription snapshot carries the time
+  of the book's last change. On quiet markets that was up to 5.7 s before its receipt,
+  while the following updates arrived within 1 s (60 s on the 13 markets, 2026-11-26).
+  The lag check of D18 took these books as late until their next update: `ARB/USDT` stayed
+  excluded about 20 s after the start, and every Phemex book for 1.5 s. The first book of
+  a synchronisation is therefore not judged by its own lag. The next update of that book
+  is judged, and so are the updates of the other books on the connection, so a late
+  stream is still caught. KuCoin, checked the same way, had no update later than 1 s.
+- **Result on the test server.** The 77 books were valid 13.4 s after the start. Over 2
+  minutes of `/health` readings every 0.5 s, no book was invalid. `make vps-test-live`
+  passed on the 13 assets: books consistent, timestamps present, prices within 1 % across
+  exchanges. MEXC publishes a "min order quantity" (`baseSizePrecision`) of 0 for SUI and
+  ARB: no minimum quantity, while the minimum order amount (1 USDT) still applies.
+- **Load measured on the test server** (2 vCPUs):
+  - engine process: 57 % of one core around 13:50 UTC, and 69 % at 475 book updates a
+    second around 14:20 UTC (US market open). With 3 assets it was about 14 %;
+  - engine time per update: 0.59 ms on average, as with 3 assets (target < 1 ms). Only
+    the pairs of the updated book are evaluated;
+  - exchange limits: 13 subscriptions per connection everywhere, below the published
+    limits (OKX recommends fewer than 30 depth channels; MEXC allows 30 subscriptions;
+    KuCoin 400 topics; Binance 1024 streams). Binance snapshots: 13 × weight 50 at each
+    start, against a limit of 6000 a minute.
+  - Risk: the engine is a single Python process. If the activity doubles, it would need a
+    whole core. Late processing then shows up as lag, and D18 excludes the books
+    concerned: no false opportunity, but fewer books usable.
+- **Storage.** `spread_samples` takes about 53 bytes a sample, so the 380 pairs at 1 Hz
+  take about 1.7 GB a day and 52 GB for 30 days. That does not fit on the test server
+  (8 GB free). The retention must be chosen for the disk: 2 days since D24.
+- **Replay.** The replay fixture was recorded again with one Binance connection. A replay
+  matches the recorded frames to the connections that ccxt opens, so the frames of a
+  recording made before this change are lost for Binance symbols beyond the first, and the
+  report says so. **KuCoin could not be replayed** (a gap since D20, found here). Its
+  connection URL carries a token obtained over REST (`bullet-public`), which recordings
+  did not hold, so a replay rebuilt no KuCoin book. The fixture recorded then left KuCoin
+  out. Fixed by D23.
+
+## D23 — KuCoin in recordings and replays (2026-11-26)
+
+*Completes D16 and D20. Fixes the replay gap found in D22.*
+
+- **Cause.** A KuCoin session starts with a REST request, `POST /api/v1/bullet-public`
+  (https://www.kucoin.com/docs-new/websocket-api/base-info/get-public-token-spot-margin).
+  Its answer gives the WebSocket endpoint and a public token, and ccxt 4.5.93 connects to
+  `<endpoint>?token=...&connectId=public` (`ccxt/pro/kucoin.py`, `negotiate_helper`). The
+  recorder kept the frames under that address but not the answer. The replay, which has no
+  network, could not build the address, so no KuCoin frame reached ccxt.
+- **Recorded since format 2.** The answer of the token request is written as a `token`
+  record of its session, before the session's frames. The recorder and the replay
+  override ccxt's `public_post_bullet_public`. ccxt calls it under its camelCase alias
+  `publicPostBulletPublic`, and its `Exchange.__init__` points that alias at the
+  snake_case method of the class, so overriding the camelCase name had no effect.
+- **Replayed.** A replayed KuCoin instance gets the recorded answer at the time it was
+  received, and ccxt builds the same address. If ccxt asks again in the same session
+  (expired token), it gets the session's next `token` record. An instance that the replay
+  restarted on its own gets the latest one, so it reads the address the recording goes on
+  with. The replay also opens the instance in `load_markets`, as the REST request of a
+  live run does: ccxt's `spawn` needs the event loop, and KuCoin's token request is
+  spawned before any WebSocket client exists.
+- **The token.** It is public (no account, no API key) and valid 24 hours. It was
+  already in every recorded KuCoin frame's address, so recordings hold nothing new that
+  is secret.
+- **Older recordings.** Format 1 is still read. KuCoin is left out of its replays with a
+  warning (`replay_exchanges_without_token`), and asking for it explicitly is refused
+  with a clear error.
+- **Result.** `tests/fixtures/recording_6x3_20s.jsonl.gz` (format 2, six exchanges ×
+  BTC, ETH, SOL, 20 s) replays with its 18 books rebuilt identical to the live run,
+  KuCoin included. The KuCoin recording of 2026-11-26 14:13 UTC (format 1, BTC/USDT),
+  given the token answer rebuilt from its address, also replayed identically: 122 books
+  out of 122.
+
+## D24 — Two days of spread samples, history emptied (2026-11-26)
+
+*Decision of the project owner. Refines D14 (retention) after the storage measure of D22.*
+
+- **Retention.** `storage.spread_samples_retention_days` is 2 (it was 30). The sampling
+  rate stays at 1 Hz, as the specification requires. A day is dropped once it is older
+  than the retention, so the current day and the 2 days before are kept: at most about
+  5.1 GB for the 380 pairs. The test server had 7.3 GB free with 1.15 GB of samples;
+  30 days (52 GB) would have filled its disk in about 4 days.
+- **History emptied.** The owner asked for the database to be emptied, without an
+  export: "nous aurons d'autres tests". The rows of `opportunities`, `spread_samples`,
+  `spread_pairs` and `connector_events` from the milestone 5 tests and the 12-hour run
+  (2026-11-23 to 2026-11-26) were deleted on the test server, with the engine stopped.
+  The schema, the migrations and the Grafana read-only role were kept. The run's
+  figures remain in docs/PHASE1_REPORT.md, which was written from that data.

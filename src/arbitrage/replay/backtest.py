@@ -25,7 +25,7 @@ from typing import Any
 from arbitrage.alerts.opportunities import OpportunityAlerts
 from arbitrage.alerts.sender import TelegramSender
 from arbitrage.alerts.telegram import TelegramApi
-from arbitrage.config import AppConfig, ConfigError
+from arbitrage.config import EXCLUDED_EXCHANGES, AppConfig, ConfigError
 from arbitrage.connectors.factory import build_connectors
 from arbitrage.dispatcher import MarketDataDispatcher
 from arbitrage.engine.detector import DetectionEngine
@@ -55,7 +55,13 @@ from arbitrage.replay.player import (
     VerifyingSink,
     settle,
 )
-from arbitrage.replay.recording import Header, RecordingError, iter_records, read_header
+from arbitrage.replay.recording import (
+    TOKEN_FORMAT,
+    Header,
+    RecordingError,
+    iter_records,
+    read_header,
+)
 from arbitrage.storage.writer import ConnectFn, StorageWriter
 
 _log = get_logger(__name__)
@@ -256,7 +262,13 @@ class BacktestResult:
 def replay_config(
     config: AppConfig, header: Header, exchanges: Sequence[str], symbols: Sequence[str]
 ) -> AppConfig:
-    """``config`` restricted to what was recorded (and asked for), at the recorded depth."""
+    """``config`` restricted to what was recorded (and asked for), at the recorded depth.
+
+    Exchanges that can no longer be enabled (``EXCLUDED_EXCHANGES``) are left out of older
+    recordings, unless asked for explicitly (then the configuration refuses them). So are
+    exchanges whose connection token the recording does not hold (``Header.can_replay``:
+    KuCoin in a format 1 recording); asked for explicitly, they are refused.
+    """
     unknown_exchanges = sorted(set(exchanges) - set(header.exchanges))
     unknown_symbols = sorted(set(symbols) - set(header.symbols))
     if unknown_exchanges or unknown_symbols:
@@ -265,7 +277,22 @@ def replay_config(
             + ", ".join(unknown_exchanges + unknown_symbols)
             + f" (recorded: {', '.join(header.exchanges)}; {', '.join(header.symbols)})"
         )
-    chosen_exchanges = [x for x in header.exchanges if not exchanges or x in exchanges]
+    if exchanges:
+        chosen_exchanges = [x for x in header.exchanges if x in exchanges]
+    else:
+        excluded = {exchange.value for exchange in EXCLUDED_EXCHANGES}
+        chosen_exchanges = [x for x in header.exchanges if x not in excluded]
+        if skipped := [x for x in header.exchanges if x in excluded]:
+            _log.warning("replay_exchanges_excluded", exchanges=skipped)
+    if no_token := [x for x in chosen_exchanges if not header.can_replay(x)]:
+        chosen_exchanges = [x for x in chosen_exchanges if x not in no_token]
+        if exchanges or not chosen_exchanges:
+            raise RecordingError(
+                f"cannot replay {', '.join(no_token)} from this recording: format "
+                f"{header.format} does not hold the connection token (recorded from format "
+                f"{TOKEN_FORMAT} on)"
+            )
+        _log.warning("replay_exchanges_without_token", exchanges=no_token, format=header.format)
     chosen_symbols = [s for s in header.symbols if not symbols or s in symbols]
     data: dict[str, Any] = config.model_dump()
     data["exchanges"] = {exchange: {"enabled": True} for exchange in chosen_exchanges}
@@ -307,6 +334,7 @@ class Backtest:
             FreshnessPolicy(
                 max_age_ms=config.detection.max_book_age_ms,
                 max_quiet_age_ms=config.connectors.book_silence_timeout_s * 1000,
+                max_lag_ms=config.detection.max_exchange_lag_ms,
             ),
         )
         metrics = Metrics()

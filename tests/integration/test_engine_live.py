@@ -2,9 +2,11 @@
 store, engine and opportunity lifecycle. Excluded from ``make test``; run with ``make
 test-live`` (or ``make vps-test-live`` from the test server).
 
-Real net spreads stay negative after fees (typically -7 to -30 bps), so the thresholds are
-lowered below zero here: ordinary spreads then cross them in both directions, which opens
-and closes opportunities. Settings validation forbids negative thresholds in production.
+Real net spreads stay negative after fees, so the thresholds are lowered below zero here:
+ordinary spreads then cross them in both directions, which opens and closes
+opportunities. Settings validation forbids negative thresholds in production. On the five
+enabled exchanges, the closest pairs had median net spreads of -16.6 to -18.4 bps
+(2026-11-26, 03:00 to 05:40 UTC).
 """
 
 from __future__ import annotations
@@ -31,7 +33,7 @@ from tests.unit.test_app import _free_port
 
 pytestmark = pytest.mark.live
 
-THRESHOLD_BPS = Decimal(-12)
+THRESHOLD_BPS = Decimal(-18)
 RUN_S = 30
 
 
@@ -65,7 +67,7 @@ async def test_opportunities_open_and_close_on_live_books() -> None:
     stop.set()
     await asyncio.wait_for(run, 30)
 
-    assert recorder.opened, "no pair reached a threshold of -12 bps in 30 s"
+    assert recorder.opened, f"no pair reached a threshold of {THRESHOLD_BPS} bps in {RUN_S} s"
     assert len(recorder.closed) == len(recorder.opened)  # all closed, at the latest by shutdown
     assert {e.key for e in recorder.closed} == {e.key for e in recorder.opened}
     persistence_ms = config.detection.min_persistence_ms

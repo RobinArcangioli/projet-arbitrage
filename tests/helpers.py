@@ -45,6 +45,7 @@ BASE_CONFIG: dict[str, Any] = {
     "detection": {
         "order_book_depth": 20,
         "max_book_age_ms": 1500,
+        "max_exchange_lag_ms": 1000,
         "min_net_profit_bps": 10,
         "min_net_profit_usdt": 5,
         "min_persistence_ms": 300,
@@ -115,8 +116,9 @@ def market_spec(
     )
 
 
-# Freshness rule of the shipped configuration (max_book_age_ms, book_silence_timeout_s).
-TEST_FRESHNESS = FreshnessPolicy(max_age_ms=1500, max_quiet_age_ms=90_000)
+# Freshness rule of the shipped configuration (max_book_age_ms, book_silence_timeout_s,
+# max_exchange_lag_ms).
+TEST_FRESHNESS = FreshnessPolicy(max_age_ms=1500, max_quiet_age_ms=90_000, max_lag_ms=1000)
 
 FAST_CONNECTOR_SETTINGS = ConnectorSection(
     initial_sync_timeout_s=1.0,

@@ -144,7 +144,7 @@ async def test_migrations_are_applied_once(dsn: str) -> None:
 async def test_replayed_scenario_gives_exactly_one_row_and_two_messages(
     dsn: str, tmp_path: Path
 ) -> None:
-    """The known scenario of ``test_replay.py`` (Binance BTC prices raised by 2 % in a real
+    """The known scenario of ``test_replay.py`` (Binance BTC prices lowered by 2 % in a real
     recording), with the database: its two Telegram messages are checked there."""
     result = await run_scenario(tmp_path, database=connector(dsn))
     (closed,) = result.runs[0].collector.closed
@@ -156,8 +156,8 @@ async def test_replayed_scenario_gives_exactly_one_row_and_two_messages(
     assert rows == [
         (
             "BTC/USDT",
-            "okx",
             "binance",
+            "okx",
             "shutdown",
             result.config.detection.min_net_profit_bps,  # threshold of config/config.yaml
             closed.max_net_bps,

@@ -17,10 +17,14 @@ exchanges:
   bybit:    { enabled: true }
   phemex:   { enabled: true }
   mexc:     { enabled: true }
-  bitfinex: { enabled: true }
+  kucoin:   { enabled: true }
+  # Excluded, cannot be enabled: no exchange timestamp (docs/EXCLUDED_EXCHANGES.md).
+  bitfinex: { enabled: false }
 
-# Monitored markets are <asset>/<reference_currency> on every enabled exchange.
-assets: [BTC, ETH, SOL]
+# Monitored markets are <asset>/<reference_currency> on every enabled exchange that lists
+# them; a market an exchange does not list is not monitored there (TAO/USDT on Bybit,
+# docs/DECISIONS.md D21).
+assets: [BTC, ETH, SOL, XRP, BNB, TRX, LINK, TAO, SUI, NEAR, ADA, AVAX, ARB]
 reference_currency: USDT     # single reference currency: every amount is in USDT
 
 connectors:
@@ -39,6 +43,10 @@ detection:
   # its exchange delivered a frame within this time: an unchanged book on a live stream
   # stays usable up to connectors.book_silence_timeout_s (docs/DECISIONS.md D11).
   max_book_age_ms: 1500
+  # A book whose last update arrived this long after its exchange timestamp is excluded,
+  # and so are all books of its exchange for max_book_age_ms after such a late update: a
+  # delayed stream looks fresh locally but shows an outdated market (docs/DECISIONS.md D18).
+  max_exchange_lag_ms: 1000
   # An opportunity is above the threshold when, at the reference size, both its net
   # spread (bps of the buy cost) and its net profit reach these values (docs D12).
   min_net_profit_bps: 10             # threshold = lower bound of the recorded range
@@ -72,8 +80,11 @@ storage:
     user: arbitrage
     connect_timeout_s: 10
   spread_sample_hz: 1                # net spread of every pair, even below the threshold
-  # Measured: about 51 bytes per sample, so about 400 MB of disk per day with six exchanges
-  # and three assets (90 pairs at 1 Hz), about 12 GB for 30 days.
-  spread_samples_retention_days: 30
+  # Measured: about 53 bytes per sample. Six exchanges and 13 assets give 380 pairs: at
+  # 1 Hz, about 1.7 GB of disk per day. A day is dropped once it is older than the
+  # retention, so the current day and the 2 days before are kept: at most about 5.1 GB.
+  # Chosen for the test server's disk (D24); check the free disk space before raising it
+  # (README, "Storage").
+  spread_samples_retention_days: 2
   max_buffered_spread_samples: 100000  # kept in memory while the database is unreachable
   max_buffered_records: 10000          # opportunities and connector events, idem

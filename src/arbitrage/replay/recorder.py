@@ -75,13 +75,27 @@ class SessionRecorder:
             fields["r"] = result
         self._writer.write("rest", **fields)
 
+    def token(self, result: Any = None, error: str | None = None) -> None:
+        fields: dict[str, Any] = {"x": self.exchange, "n": self.session}
+        if error is not None:
+            fields["err"] = error
+        else:
+            fields["r"] = result
+        self._writer.write("token", **fields)
+
 
 class RecordingMixin:
     """First class of the recorded ccxt instances: records what ccxt loads over REST.
 
-    ``load_markets`` and ``fetch_order_book`` are the two REST calls the connectors rely
-    on (``ccxt/async_support/base/exchange.py``: the order book snapshots of Binance and
-    MEXC go through ``fetch_rest_order_book_safe`` -> ``fetch_order_book``).
+    ``load_markets`` and ``fetch_order_book`` are the REST calls the connectors rely on
+    (``ccxt/async_support/base/exchange.py``: the order book snapshots of Binance and
+    MEXC go through ``fetch_rest_order_book_safe`` -> ``fetch_order_book``), plus
+    KuCoin's token request ``public_post_bullet_public``.
+
+    ccxt calls some of them by their camelCase alias (``publicPostBulletPublic``). Its
+    ``Exchange.__init__`` (``ccxt/base/exchange.py``) points every camelCase alias of the
+    instance's class at the snake_case method found there, so overriding the snake_case
+    name covers both.
     """
 
     _arb_recorder: SessionRecorder | None = None
@@ -104,6 +118,25 @@ class RecordingMixin:
             raise
         if recorder is not None:
             recorder.rest(symbol, limit, result=result)
+        return result
+
+    async def public_post_bullet_public(self, params: Any = None) -> Any:
+        """KuCoin's public token request (POST /api/v1/bullet-public).
+
+        ccxt 4.5.93 calls it in ``negotiate_helper`` (``ccxt/pro/kucoin.py``) and builds
+        the WebSocket address from its result: ``<endpoint>?token=...&connectId=public``
+        (https://www.kucoin.com/docs-new/websocket-api/base-info/get-public-token-spot-margin).
+        The frames are recorded with that address, so the replay needs the same result.
+        """
+        recorder = self._arb_recorder
+        try:
+            result = await super().public_post_bullet_public(params or {})  # type: ignore[misc]
+        except Exception as exc:
+            if recorder is not None:
+                recorder.token(error=f"{type(exc).__name__}: {exc}")
+            raise
+        if recorder is not None:
+            recorder.token(result=result)
         return result
 
 

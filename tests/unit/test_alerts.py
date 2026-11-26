@@ -16,6 +16,7 @@ from arbitrage.alerts.telegram import (
     TelegramRetryAfterError,
     TelegramTransientError,
 )
+from arbitrage.clock import NS_PER_MS
 from arbitrage.config import TelegramSection
 from arbitrage.engine.types import (
     CloseReason,
@@ -271,7 +272,9 @@ class SystemSetup:
         )
         self.t0_ms = self.time.now_ms()
 
-    def feed(self, exchange: str, symbol: str) -> None:
+    def feed(self, exchange: str, symbol: str, lag_ms: int | None = None) -> None:
+        """A book received now, ``lag_ms`` after its exchange timestamp (None: none)."""
+        received_utc_ns = 1_700_000_000_000 * NS_PER_MS + self.time.clock.monotonic_ns()
         self.store.apply(
             make_book(
                 [("100", "1")],
@@ -279,6 +282,8 @@ class SystemSetup:
                 exchange=exchange,
                 symbol=symbol,
                 received_mono_ns=self.time.clock.monotonic_ns(),
+                received_utc_ns=received_utc_ns,
+                exchange_ts_ms=None if lag_ms is None else received_utc_ns // NS_PER_MS - lag_ms,
             )
         )
 
@@ -369,6 +374,32 @@ async def test_stale_book_is_reported_as_stale() -> None:
     await drain(s.sender)
     assert s.api.sent == [
         "🟠 SYSTEM | Binance ETH/USDT book unusable for 1 min 00 s (stale): excluded"
+    ]
+
+
+async def test_market_not_listed_is_never_reported() -> None:
+    s = SystemSetup()
+    s.store.invalidate("binance", "ETH/USDT", InvalidationReason.NOT_LISTED)
+    for seconds in (0, 61, 3600):
+        s.check_at(seconds)  # move the clock, then keep the listed books fresh
+        s.feed_all_valid()
+        assert s.check_at(seconds) == []
+    await drain(s.sender)
+    assert s.api.sent == []
+
+
+async def test_books_of_a_late_stream_are_reported_as_late() -> None:
+    s = SystemSetup()
+    for seconds in (0, 30, 59.9, 60):
+        s.feed("okx", "BTC/USDT")
+        s.feed("binance", "BTC/USDT", lag_ms=4000)  # received 4 s after the exchange event
+        s.feed("binance", "ETH/USDT")  # no timestamp, but on the same late connection
+        assert s.check_at(seconds) == ([] if seconds < 60 else ["BookUnusable"] * 2)
+    await drain(s.sender)
+    [message] = s.api.sent
+    assert message.splitlines() == [
+        "🟠 SYSTEM | Binance BTC/USDT book unusable for 1 min 00 s (stream late): excluded",
+        "🟠 SYSTEM | Binance ETH/USDT book unusable for 1 min 00 s (stream late): excluded",
     ]
 
 

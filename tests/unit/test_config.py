@@ -8,6 +8,7 @@ import pytest
 
 from arbitrage.config import (
     CONFIG_PATH_ENV,
+    EXCLUDED_EXCHANGES,
     ConfigError,
     ExchangeId,
     RunMode,
@@ -33,8 +34,15 @@ def test_shipped_config_is_valid() -> None:
     config = load_config(SHIPPED_CONFIG)
     assert config.app.mode is RunMode.ALERT_ONLY
     assert config.reference_currency == "USDT"
-    assert config.enabled_exchanges == list(ExchangeId)  # all six exchanges
-    assert config.symbols == ["BTC/USDT", "ETH/USDT", "SOL/USDT"]
+    # Every exchange but Bitfinex, which cannot be enabled (docs/EXCLUDED_EXCHANGES.md).
+    assert config.enabled_exchanges == [e for e in ExchangeId if e not in EXCLUDED_EXCHANGES]
+    assert set(EXCLUDED_EXCHANGES) == {ExchangeId.BITFINEX}
+    assert config.detection.max_exchange_lag_ms == 1000
+    assert config.assets == [
+        *("BTC", "ETH", "SOL", "XRP", "BNB", "TRX", "LINK"),
+        *("TAO", "SUI", "NEAR", "ADA", "AVAX", "ARB"),
+    ]
+    assert config.symbols == [f"{asset}/USDT" for asset in config.assets]
     assert config.detection.reference_trade_size_usdt == Decimal(5000)
 
 
@@ -50,6 +58,23 @@ def test_book_age_cannot_exceed_the_quiet_book_limit(tmp_path: Path) -> None:
         detection={"max_book_age_ms": 1001},
     )
     with pytest.raises(ConfigError, match="max_book_age_ms must not exceed"):
+        _load(tmp_path, data)
+
+
+def test_an_excluded_exchange_cannot_be_enabled(tmp_path: Path) -> None:
+    data = config_dict(exchanges={"binance": {"enabled": True}, "bitfinex": {"enabled": True}})
+    with pytest.raises(ConfigError, match=r"'bitfinex' cannot be enabled: .* no exchange time"):
+        _load(tmp_path, data)
+    data["exchanges"]["bitfinex"] = {"enabled": False}
+    assert _load(tmp_path, data).enabled_exchanges == [ExchangeId.BINANCE]
+
+
+@pytest.mark.parametrize("lag", [0, -1, None])
+def test_the_exchange_lag_bound_is_required_and_positive(tmp_path: Path, lag: int | None) -> None:
+    data = config_dict(detection={"max_exchange_lag_ms": lag})
+    if lag is None:
+        del data["detection"]["max_exchange_lag_ms"]
+    with pytest.raises(ConfigError, match="max_exchange_lag_ms"):
         _load(tmp_path, data)
 
 

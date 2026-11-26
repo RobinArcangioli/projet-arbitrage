@@ -229,6 +229,18 @@ def test_sampler_records_every_pair_even_below_the_threshold() -> None:
     assert writer.pending()["spread_samples"] == 4
 
 
+def test_sampler_leaves_out_pairs_of_a_market_not_listed() -> None:
+    writer = StorageWriter(refused, clock=FakeTime().clock, retention_days=30)
+    env = Env(exchanges=("binance", "okx", "bybit"))
+    sampler = SpreadSampler(env.engine, writer, env.clock, D(1))
+    assert sampler.sample(T0_UTC_NS) == 6
+    env.store.invalidate("bybit", "BTC/USDT", InvalidationReason.NOT_LISTED)
+    assert [key for key, _ in env.engine.net_spreads()] == [KEY, REVERSE]
+    assert sampler.sample(T0_UTC_NS + 1_000 * MS) == 2
+    env.store.invalidate("bybit", "BTC/USDT", InvalidationReason.DISCONNECTED)
+    assert sampler.sample(T0_UTC_NS + 2_000 * MS) == 6  # listed, merely unusable: NULLs
+
+
 async def test_sampler_never_samples_an_instant_twice() -> None:
     """Event loop timers may fire slightly early: the sampler must not then sample the
     instant it just sampled again."""
