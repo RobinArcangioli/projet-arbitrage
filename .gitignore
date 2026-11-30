@@ -21,6 +21,9 @@ htmlcov/
 # Runtime data (recordings, local volumes)
 data/
 
+# Server chosen with `make vps-use` (scripts/remote.sh)
+.vps
+
 # Editors / OS
 .idea/
 .vscode/

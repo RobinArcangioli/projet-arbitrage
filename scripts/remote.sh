@@ -1,23 +1,60 @@
 #!/usr/bin/env bash
-# Deployment and tests on the remote test server (OVH VPS), driven over SSH.
+# Deployment and tests on a remote server, driven over SSH.
 #
 # Nothing listens on the local machine: every endpoint stays bound to 127.0.0.1 on the
 # server and is queried through SSH.
 #
 # Usage: scripts/remote.sh <command> [args]     (or the `make vps-*` targets)
 #
-# Settings (environment variables):
-#   REMOTE_HOST   SSH destination            (default: ubuntu@vps-ovh)
+# Servers (docs/DECISIONS.md D25): each file servers/<name>.env describes one server with
+# KEY=VALUE lines (REMOTE_HOST, REMOTE_PROFILES). The server used is, in this order:
+#   1. VPS=<name> in the environment, for one command   (make vps-deploy VPS=ovh);
+#   2. the name saved in .vps by `use <name>`, until changed   (make vps-use VPS=ovh);
+#   3. sg, the Singapore VPS.
+# Adding a server is adding a servers/<name>.env file.
+#
+# Settings (environment variables; they win over the server file):
+#   REMOTE_HOST   SSH destination
 #   REMOTE_DIR    project dir, relative to the remote home (default: arbitrage)
 #   REMOTE_SUDO   prefix for docker commands (default: sudo; empty if in the docker group)
 #   ENGINE_PORT   engine HTTP port on the server, bound to 127.0.0.1 (default: 8100)
-#   REMOTE_PROFILES  compose profiles enabled on the server (default: monitoring, i.e.
-#                 Prometheus and Grafana; empty for the engine and PostgreSQL only)
+#   REMOTE_PROFILES  compose profiles enabled on the server: monitoring adds Prometheus
+#                 and Grafana, empty runs the engine and PostgreSQL only
 #   GRAFANA_PORT, PROMETHEUS_PORT  their ports on the server (defaults: 3000, 9090)
 #   TUNNEL_GRAFANA_PORT, TUNNEL_PROMETHEUS_PORT  local ends of `tunnel` (13000, 19090)
 set -euo pipefail
 
-REMOTE_HOST="${REMOTE_HOST:-ubuntu@vps-ovh}"
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+SERVERS_DIR="$ROOT/servers"
+DEFAULT_VPS="sg"
+CHOICE_FILE="$ROOT/.vps"             # choice saved by `use`; local, not committed
+
+server_names() { (cd "$SERVERS_DIR" && ls -1 -- *.env 2>/dev/null | sed 's/\.env$//' | tr '\n' ' '); }
+server_host() { grep -m1 '^REMOTE_HOST=' "$SERVERS_DIR/$1.env" | cut -d= -f2-; }
+
+# Reads servers/<name>.env (KEY=VALUE lines, # comments). A variable already set in the
+# environment wins over the file.
+load_server() {
+    local file="$SERVERS_DIR/$1.env" key value
+    if [ ! -f "$file" ]; then
+        echo "Unknown server '$1': no servers/$1.env. Known: $(server_names)" >&2
+        exit 2
+    fi
+    while IFS='=' read -r key value || [ -n "$key" ]; do
+        case "$key" in '' | '#'*) continue ;; esac
+        if [[ ! "$key" =~ ^[A-Z_][A-Z0-9_]*$ ]]; then
+            echo "servers/$1.env: invalid line '$key=$value'" >&2
+            exit 2
+        fi
+        [ -n "${!key+set}" ] || printf -v "$key" '%s' "$value"
+    done < "$file"
+}
+
+if [ -z "${VPS:-}" ] && [ -f "$CHOICE_FILE" ]; then VPS="$(tr -d '[:space:]' < "$CHOICE_FILE")"; fi
+VPS="${VPS:-$DEFAULT_VPS}"
+load_server "$VPS"
+
+: "${REMOTE_HOST:?servers/$VPS.env sets no REMOTE_HOST}"
 REMOTE_DIR="${REMOTE_DIR:-arbitrage}"
 REMOTE_SUDO="${REMOTE_SUDO-sudo}"
 ENGINE_PORT="${ENGINE_PORT:-8100}"
@@ -30,7 +67,6 @@ TEST_NETWORK="arbitrage-test"
 NETWORK="arbitrage-backend"
 RECORDER="arbitrage-record"          # name prefix of the detached recorder containers
 
-ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SSH_OPTS=(-o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=15)
 
 # Run a command in the remote project directory.
@@ -100,7 +136,7 @@ cmd_sync() {
         --include='.env.example' --exclude='.env' --exclude='.env.*' \
         --exclude='.git/' --exclude='.venv/' --exclude='__pycache__/' \
         --exclude='.mypy_cache/' --exclude='.pytest_cache/' --exclude='.ruff_cache/' \
-        --exclude='data/' \
+        --exclude='data/' --exclude='.vps' \
         -e "ssh ${SSH_OPTS[*]}" "$ROOT/" "$REMOTE_HOST:$REMOTE_DIR/"
 }
 
@@ -371,14 +407,36 @@ cmd_down() { compose down; }
 cmd_restart() { compose "restart engine"; }
 cmd_ssh() { remote_tty "exec bash -l"; }
 
+cmd_servers() {
+    local file name profiles
+    for file in "$SERVERS_DIR"/*.env; do
+        name="$(basename "$file" .env)"
+        profiles="$(grep -m1 '^REMOTE_PROFILES=' "$file" | cut -d= -f2-)"
+        printf '%s %-6s %-20s profiles: %s\n' "$([ "$name" = "$VPS" ] && echo '*' || echo ' ')" \
+            "$name" "$(server_host "$name")" "${profiles:-(engine and PostgreSQL only)}"
+    done
+    echo "* = server used now. Change it with: make vps-use VPS=<name>"
+}
+
+cmd_use() {
+    local name="${1:-}"
+    if [ -z "$name" ] || [ ! -f "$SERVERS_DIR/$name.env" ]; then
+        echo "Usage: use <name>   (known: $(server_names))" >&2
+        exit 2
+    fi
+    printf '%s\n' "$name" > "$CHOICE_FILE"
+    info "Server used from now on: $name ($(server_host "$name")), saved in .vps"
+}
+
 usage() {
-    sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'
+    awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "$0"
     echo "Commands: check sync env-init env-edit deploy test test-live bench telegram-test"
     echo "          telegram-chat-id db-shell db-summary health metrics report"
     echo "          run-report --start TIME|DURATION [--end TIME]"
     echo "          grafana-check grafana-password tunnel"
     echo "          record [options] recordings record-stop replay FILE [options] pull-recording FILE"
     echo "          netcut [seconds] status logs down restart ssh"
+    echo "          servers use NAME"
 }
 
 # Bash reads a script while running it: the whole run is one parsed line (main, then
@@ -387,6 +445,12 @@ main() {
     local command="${1:-}"
     shift || true
     case "$command" in
+        '' | servers | use) ;;
+        *) printf '\033[2m[server %s: %s]\033[0m\n' "$VPS" "$REMOTE_HOST" >&2 ;;
+    esac
+    case "$command" in
+        servers) cmd_servers ;;
+        use) cmd_use "$@" ;;
         check) cmd_check ;;
         sync) cmd_sync ;;
         env-init) cmd_env_init ;;

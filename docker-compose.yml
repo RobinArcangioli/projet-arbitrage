@@ -1,4 +1,4 @@
-# Stack run on the test server (OVH VPS, see scripts/remote.sh) or locally.
+# Stack run on the server (servers/, scripts/remote.sh) or locally.
 # Every published port is bound to 127.0.0.1 only. Values come from .env (.env.example).
 #
 #   docker compose up -d                          engine + postgres

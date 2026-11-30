@@ -81,6 +81,9 @@ of the specification (section 2): the stack is deployed and tested on an OVH VPS
 (`ubuntu@vps-ovh`, Ubuntu, Docker with Compose v2). The development machine only edits
 code and drives the server over SSH; it runs no container and occupies no port.
 
+*Since D25 (2026-11-30) the default server is a VPS in Singapore. The OVH server stays
+available by name (`VPS=ovh`).*
+
 - `scripts/remote.sh` (wrapped by the `make vps-*` targets) copies the working tree with
   `rsync` (same exclusions as `.gitignore`; the server `.env` is created once with mode
   600 and never overwritten), then runs `docker compose` on the server. The engine port
@@ -754,3 +757,29 @@ and ARB, each against USDT on the six exchanges.
   (2026-11-23 to 2026-11-26) were deleted on the test server, with the engine stopped.
   The schema, the migrations and the Grafana read-only role were kept. The run's
   figures remain in docs/PHASE1_REPORT.md, which was written from that data.
+
+## D25 — Singapore server, servers chosen by name (2026-11-30)
+
+*Decision of the project owner. Refines D7.*
+
+- **Singapore VPS.** The owner rented a VPS in Singapore to reduce the latency to the
+  exchanges. Since 2026-11-30 it runs the live monitor: `ubuntu@vps-sg`, Ubuntu 24.04,
+  2 vCPU, 909 MiB RAM and 4 GB swap. Latency is judged from the figures the live run
+  measures, not from ad hoc tests.
+- **Light stack.** On the OVH server the whole stack used about 1.1 GB: engine 310 MiB,
+  PostgreSQL 330, Grafana 350, Prometheus 70. The Singapore VPS has about 530 MiB free
+  once Docker runs. The owner chose to run only the engine and PostgreSQL there, without
+  Prometheus and Grafana (`REMOTE_PROFILES` empty). `vm.swappiness` is 10, so the swap
+  only serves under real memory pressure. After the start the engine used about
+  310 MiB, with 235 MiB still free.
+- **OVH kept.** The stack on `ubuntu@vps-ovh` was stopped (`docker compose stop`) so that
+  the Telegram alerts are not sent twice. Its containers, volumes and `.env` are kept, and
+  it can be used again at any time.
+- **Servers by name.** Each server is a file `servers/<name>.env` (`REMOTE_HOST`,
+  `REMOTE_PROFILES`). `scripts/remote.sh` uses `VPS=<name>` when it is given, otherwise
+  the name saved in `.vps` by `make vps-use`, otherwise `sg`. Every command first prints
+  the server it acts on. Adding a server is adding a file, and an environment variable
+  still wins over the file.
+- **Consequences.** `vps-run-report`, `vps-grafana-*` and `vps-tunnel` need Prometheus and
+  Grafana, so they only work on `ovh`. Each server keeps its own `.env` and its own
+  history: the Singapore database started empty on 2026-11-30.

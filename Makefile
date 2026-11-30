@@ -128,8 +128,12 @@ run-report: ## Report on a run of the local stack (START=2026-11-25T17:41:38Z or
 	python3 scripts/run_report.py --start $(or $(START),1h) $(if $(END),--end $(END)) \
 		--prometheus http://127.0.0.1:$(PROMETHEUS_HOST_PORT) $(ARGS)
 
-# ---- test server (OVH VPS, over SSH; nothing listens locally) -------------------------
-# Override the target with REMOTE_HOST=user@host (see scripts/remote.sh).
+# ---- servers (over SSH; nothing listens locally) ------------------------------------
+# Each server is described in servers/<name>.env; the default is sg, the Singapore VPS
+# (docs/DECISIONS.md D25). VPS=<name> picks another one for one command
+# (make vps-deploy VPS=ovh); make vps-use VPS=<name> keeps the choice for the next ones.
+# vps-run-report, vps-grafana-* and vps-tunnel need the monitoring profile, which only
+# runs on the OVH server.
 
 REMOTE := scripts/remote.sh
 
@@ -138,6 +142,10 @@ REMOTE := scripts/remote.sh
 	vps-health vps-metrics vps-report vps-run-report vps-netcut vps-ps vps-logs vps-restart vps-down vps-ssh \
 	vps-grafana-check vps-grafana-password vps-tunnel \
 	vps-record vps-recordings vps-record-stop vps-replay vps-pull-recording
+vps-servers: ## VPS: list the servers (servers/*.env), marking the one in use
+	@$(REMOTE) servers
+vps-use: ## VPS: use the server VPS=<name> for the next vps-* commands (saved in .vps)
+	@$(REMOTE) use $(VPS)
 vps-check: ## VPS: check prerequisites (docker, NTP, disk, port, exchanges)
 	@$(REMOTE) check
 vps-env-init: ## VPS: create the server .env from .env.example (once)

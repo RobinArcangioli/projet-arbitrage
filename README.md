@@ -156,7 +156,33 @@ through SSH.
 You need, on the development machine: key-based non-interactive `ssh` access to the
 server, `rsync`, `make` and `python3`.
 
-First deployment:
+### Servers
+
+Each server is described by a file `servers/<name>.env`, with its SSH destination and
+its compose profiles:
+
+| Name | File | SSH destination | Stack |
+|---|---|---|---|
+| `sg` (default) | `servers/sg.env` | `ubuntu@vps-sg` (Singapore, 909 MiB RAM) | engine and PostgreSQL |
+| `ovh` | `servers/ovh.env` | `ubuntu@vps-ovh` (OVH, 3.8 GB RAM) | engine, PostgreSQL, Prometheus, Grafana |
+
+```bash
+make vps-servers            # list the servers, marking the one in use
+make vps-deploy VPS=ovh     # any vps-* command on another server, this time only
+make vps-use VPS=ovh        # use ovh for the next vps-* commands (saved in .vps)
+make vps-use VPS=sg         # back to Singapore
+```
+
+To add a server, add a `servers/<name>.env` file with `REMOTE_HOST` and
+`REMOTE_PROFILES`. Every `vps-*` command first prints the server it acts on. Each server
+keeps its own `.env` and its own data: switching only changes where the commands go. Stop
+the stack on the server you leave (`make vps-down VPS=<name>`), or both will send the
+Telegram alerts.
+
+`vps-run-report`, `vps-grafana-*` and `vps-tunnel` need Prometheus and Grafana, which
+only run on `ovh` (docs/DECISIONS.md D25).
+
+### First deployment
 
 ```bash
 make vps-check       # docker, compose, NTP, disk, ports, reachability of the exchanges
@@ -168,9 +194,13 @@ make vps-deploy      # copy the working tree, build, (re)start the stack
 make vps-health
 ```
 
+### Commands
+
 All server commands:
 
 ```bash
+make vps-servers     # the servers (servers/*.env) and the one in use
+make vps-use VPS=<name>   # use that server for the next commands
 make vps-deploy      # copy the working tree, build the image, (re)start the stack
 make vps-ps          # STATUS shows "(healthy)" while /health answers HTTP 200
 make vps-health      # JSON status of every exchange and book
@@ -203,10 +233,13 @@ Settings (environment variables of `make`):
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `REMOTE_HOST` | `ubuntu@vps-ovh` | SSH destination |
+| `VPS` | `.vps`, else `sg` | server used, by the name of its `servers/<name>.env` file |
+| `REMOTE_HOST` | from the server file | SSH destination |
 | `REMOTE_DIR` | `arbitrage` | project directory, relative to the remote home |
 | `REMOTE_SUDO` | `sudo` | prefix of docker commands; empty if the user is in the `docker` group |
-| `REMOTE_PROFILES` | `monitoring` | compose profiles on the server; empty: engine and PostgreSQL only |
+| `REMOTE_PROFILES` | from the server file | compose profiles on the server; empty: engine and PostgreSQL only |
+
+A variable set in the environment wins over the server file.
 
 Notes:
 - `vps-deploy`, `vps-test` and `vps-test-live` mirror the working tree with
