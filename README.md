@@ -163,8 +163,8 @@ its compose profiles:
 
 | Name | File | SSH destination | Stack |
 |---|---|---|---|
-| `sg` (default) | `servers/sg.env` | `ubuntu@vps-sg` (Singapore, 909 MiB RAM) | engine and PostgreSQL |
-| `ovh` | `servers/ovh.env` | `ubuntu@vps-ovh` (OVH, 3.8 GB RAM) | engine, PostgreSQL, Prometheus, Grafana |
+| `sg` (default) | `servers/sg.env` | `ubuntu@vps-sg` (OVH Singapore, 7.6 GiB RAM) | engine, PostgreSQL, Prometheus, Grafana |
+| `ovh` | `servers/ovh.env` | `ubuntu@vps-ovh` (OVH France, 3.8 GB RAM) | engine, PostgreSQL, Prometheus, Grafana |
 
 ```bash
 make vps-servers            # list the servers, marking the one in use
@@ -178,9 +178,6 @@ To add a server, add a `servers/<name>.env` file with `REMOTE_HOST` and
 keeps its own `.env` and its own data: switching only changes where the commands go. Stop
 the stack on the server you leave (`make vps-down VPS=<name>`), or both will send the
 Telegram alerts.
-
-`vps-run-report`, `vps-grafana-*` and `vps-tunnel` need Prometheus and Grafana, which
-only run on `ovh` (docs/DECISIONS.md D25).
 
 ### First deployment
 

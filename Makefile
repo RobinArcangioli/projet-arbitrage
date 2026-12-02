@@ -130,7 +130,7 @@ run-report: ## Report on a run of the local stack (START=2026-11-25T17:41:38Z or
 
 # ---- servers (over SSH; nothing listens locally) ------------------------------------
 # Each server is described in servers/<name>.env; the default is sg, the Singapore VPS
-# (docs/DECISIONS.md D25). VPS=<name> picks another one for one command
+# (docs/DECISIONS.md D25, D26). VPS=<name> picks another one for one command
 # (make vps-deploy VPS=ovh); make vps-use VPS=<name> keeps the choice for the next ones.
 # vps-run-report, vps-grafana-* and vps-tunnel need the monitoring profile, which only
 # runs on the OVH server.

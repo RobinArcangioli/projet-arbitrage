@@ -81,8 +81,8 @@ of the specification (section 2): the stack is deployed and tested on an OVH VPS
 (`ubuntu@vps-ovh`, Ubuntu, Docker with Compose v2). The development machine only edits
 code and drives the server over SSH; it runs no container and occupies no port.
 
-*Since D25 (2026-11-30) the default server is a VPS in Singapore. The OVH server stays
-available by name (`VPS=ovh`).*
+*Since D25 (2026-11-30) the default server is a VPS in Singapore, an OVH one since D26
+(2026-12-02). The OVH server in France stays available by name (`VPS=ovh`).*
 
 - `scripts/remote.sh` (wrapped by the `make vps-*` targets) copies the working tree with
   `rsync` (same exclusions as `.gitignore`; the server `.env` is created once with mode
@@ -760,7 +760,8 @@ and ARB, each against USDT on the six exchanges.
 
 ## D25 — Singapore server, servers chosen by name (2026-11-30)
 
-*Decision of the project owner. Refines D7.*
+*Decision of the project owner. Refines D7. Since D26 (2026-12-02) `sg` is another VPS,
+which runs the whole stack.*
 
 - **Singapore VPS.** The owner rented a VPS in Singapore to reduce the latency to the
   exchanges. Since 2026-11-30 it runs the live monitor: `ubuntu@vps-sg`, Ubuntu 24.04,
@@ -783,3 +784,24 @@ and ARB, each against USDT on the six exchanges.
 - **Consequences.** `vps-run-report`, `vps-grafana-*` and `vps-tunnel` need Prometheus and
   Grafana, so they only work on `ovh`. Each server keeps its own `.env` and its own
   history: the Singapore database started empty on 2026-11-30.
+
+## D26 — New Singapore server, whole stack (2026-12-02)
+
+*Decision of the project owner. Refines D25.*
+
+- **First Singapore VPS dropped.** The VPS of D25 was a burstable Amazon instance. Once
+  its CPU credits were spent, about 80 % of its CPU time was stolen by the hypervisor. The
+  share of evaluable books fell from about 75 % in the first hour to 8–22 %, then to
+  0.5 %, and the measured latencies were several times those of the OVH server. That run
+  is not usable to judge latency. The owner destroyed the instance; it is no longer a
+  server.
+- **New Singapore VPS.** An OVH VPS in Singapore: Ubuntu 26.04, 4 vCPU, 7.6 GiB RAM,
+  72 GB of disk, Docker Engine from Docker's apt repository. It keeps the name `sg` and
+  the SSH destination `ubuntu@vps-sg`, an SSH alias of the development machine that now
+  points to it. No CPU time was stolen at the start (0 % over 10 s, under load).
+- **Whole stack.** It runs the engine, PostgreSQL, Prometheus and Grafana
+  (`REMOTE_PROFILES=monitoring`), about 650 MiB at the start. `vps-run-report`,
+  `vps-grafana-*` and `vps-tunnel` work again on the default server.
+- **Unchanged.** `sg` stays the default. The OVH server in France stays stopped and
+  available (`VPS=ovh`). The new server's `.env` is a copy of the OVH one; its database
+  started empty on 2026-12-02.
