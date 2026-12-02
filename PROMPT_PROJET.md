@@ -2,6 +2,8 @@
 
 > **Phase 1 : réception de données live par WebSocket, détection des opportunités d'arbitrage frais inclus, alertes Telegram et historisation.**
 > Aucun ordre n'est passé dans cette phase. Tout tourne **en local** sous Docker.
+>
+> La phase 1 est terminée. La phase 2 (décembre 2026) est décrite au §10 et dans `docs/PHASE2_ROADMAP.md`.
 
 ---
 
@@ -36,9 +38,9 @@ Le système tourne **en local** (machine de développement) dans un **environnem
 
 | Phase | Contenu | Statut |
 |---|---|---|
-| **1** | Données live WebSocket, reconstruction des carnets d'ordres, calcul des écarts nets de frais, alertes Telegram, historisation — en local | **À réaliser maintenant** |
-| 2 | Connexion des comptes (clés API), soldes, mode *paper trading*, déploiement sur serveur distant | Plus tard — préparer les interfaces seulement |
-| 3 | Exécution réelle automatisée avec gestion des risques | Plus tard |
+| 1 | Données live WebSocket, reconstruction des carnets d'ordres, calcul des écarts nets de frais, alertes Telegram, historisation — en local | Terminée (novembre 2026) |
+| **2** | Exécution réelle automatisée à petite échelle sur un lien (`TAO/USDT` MEXC–KuCoin, dans les deux sens) : connexion des comptes (clés API), soldes, ordres réels, **transferts automatisés entre plateformes**, gestion des risques, sur le serveur distant — feuille de route : `docs/PHASE2_ROADMAP.md` | **Décembre 2026** |
+| 3 | Montée en taille, plusieurs liens, exploitation en production | Plus tard |
 
 ---
 
@@ -376,15 +378,18 @@ Toute la configuration est validée au démarrage (pydantic) ; une erreur de con
 
 ---
 
-## 10. Préparation de la phase 2 (interfaces uniquement, sans implémentation)
+## 10. Phase 2 (décembre 2026)
 
-Prévoir dans l'architecture, sous forme d'interfaces/abstractions documentées mais **non implémentées** :
+*Section révisée le 2026-12-02 : la phase 2 passe directement aux ordres réels et inclut les transferts automatisés. Détail complet : `docs/PHASE2_ROADMAP.md` ; décision : `docs/DECISIONS.md` D27.*
+
+Composants à implémenter en phase 2 :
 - `BalanceProvider` : soldes par plateforme et par devise ;
 - `ExecutionGateway` : envoi des deux jambes ;
-- `RiskManager` : exposition maximale, perte maximale journalière, **kill switch** ;
-- modes `alert_only` → `paper` (simulation d'exécution sur les carnets live, avec latence simulée) → `live`.
+- `TransferGateway` : retraits vers l'autre plateforme et suivi jusqu'au crédit du dépôt ;
+- `RiskManager` : allocation maximale par plateforme, perte maximale journalière, budget de frais de transfert, **kill switch** ;
+- modes `alert_only` → `live`, sans mode `paper` ; seul le propriétaire du projet active les ordres réels et les transferts.
 
-Principes de sécurité à documenter pour la phase 2 : clés API avec **droit de trading uniquement, jamais de droit de retrait**, liste blanche d'IP limitée à l'IP du futur serveur de production, secrets via Docker secrets.
+Principes de sécurité : clés API dédiées avec **droit de trading et droit de retrait** ; liste blanche d'IP limitée à l'IP du serveur ; retraits limités, par la liste blanche d'adresses de chaque plateforme, aux adresses de dépôt de l'autre plateforme ; montants plafonnés par le moteur ; secrets via Docker secrets.
 
 ---
 

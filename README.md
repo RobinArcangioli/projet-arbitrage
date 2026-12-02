@@ -19,6 +19,8 @@ single reference currency: every amount is in USDT.
 > Status: **phase 1 complete (milestone 6)**. Results of the end-to-end run, API limits,
 > measured latencies and assumptions: [docs/PHASE1_REPORT.md](docs/PHASE1_REPORT.md).
 > Design decisions: [docs/DECISIONS.md](docs/DECISIONS.md).
+> Phase 2 (December 2026, real orders and automated transfers on one link): roadmap in
+> [docs/PHASE2_ROADMAP.md](docs/PHASE2_ROADMAP.md).
 
 Contents:
 - [Requirements](#requirements)

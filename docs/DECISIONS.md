@@ -805,3 +805,33 @@ which runs the whole stack.*
 - **Unchanged.** `sg` stays the default. The OVH server in France stays stopped and
   available (`VPS=ovh`). The new server's `.env` is a copy of the OVH one; its database
   started empty on 2026-12-02.
+
+## D27 — Phase 2: real orders and automated transfers on one link (2026-12-02)
+
+*Decision of the project owner, at the end of the phase 2 preparation meeting. Overrides
+specification §1 (phasing) and §10; the specification was updated to match. Full roadmap:
+[PHASE2_ROADMAP.md](PHASE2_ROADMAP.md).*
+
+- **Goal.** Phase 2 validates real execution and measures it: fills, detected against
+  realised spread, order latency, real fees, cost and delay of transfers. Profit is
+  secondary.
+- **Real orders from the start.** No `paper` mode and no intermediate stage: the modes are
+  `alert_only` and `live`. Real execution, which the specification placed in phase 3, is
+  part of phase 2; phase 3 is now scaling up and more links.
+- **One link, both directions:** `TAO/USDT` between MEXC and KuCoin, with a generic engine
+  (link, exchanges, sizes, networks and addresses are configuration).
+- **Capital and positions.** 200 USDT per exchange (100 USDT and about 100 USDT of TAO),
+  positions of 50 USDT, several positions per opportunity while the book and the capital
+  allow.
+- **Automated transfers.** When the USDT or the TAO of one exchange falls below one
+  position, two withdrawals restore the initial split; trading resumes once the funds are
+  credited.
+- **Withdrawal rights.** The specification's "trading right only, never a withdrawal
+  right" is replaced by: dedicated keys with trading and withdrawal rights, restricted to
+  the server's IP; withdrawals limited by each exchange's address whitelist to the deposit
+  addresses of the other exchange; amounts capped by the engine; a transfer fee budget.
+- **Threshold.** Net ≥ 10 bps at the position size, trading fees included; the real
+  transfer cost is excluded from the threshold and capped separately. The overall result
+  is expected to be negative at this size.
+- **Activation.** Only the project owner switches on real orders and transfers. No trade
+  on MEXC after 2026-12-29.
