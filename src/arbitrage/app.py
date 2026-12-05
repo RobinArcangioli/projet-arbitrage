@@ -15,7 +15,12 @@ from arbitrage.alerts import messages
 from arbitrage.alerts.opportunities import OpportunityAlerts
 from arbitrage.alerts.sender import TelegramSender
 from arbitrage.alerts.system import SystemAlerts
-from arbitrage.alerts.telegram import TelegramApi, TelegramClient
+from arbitrage.alerts.telegram import (
+    PrefixedTelegram,
+    TelegramApi,
+    TelegramClient,
+    server_prefix,
+)
 from arbitrage.clock import NS_PER_S, Clock, SystemClock
 from arbitrage.config import AppConfig, Settings
 from arbitrage.connectors.base import MarketDataConnector, MarketDataSink
@@ -68,10 +73,14 @@ class Application:
         self.markets = MarketRegistry()
 
         telegram = config.alerts.telegram
-        self.telegram_api = telegram_api or TelegramClient(
+        api = telegram_api or TelegramClient(
             secrets.telegram_bot_token.get_secret_value(),
             secrets.telegram_chat_id.get_secret_value(),
         )
+        # Every message names the server it comes from (D29): each server alerts on its
+        # own exchanges, with the same bot and chat.
+        prefix = server_prefix(config.server_label)
+        self.telegram_api = PrefixedTelegram(api, prefix) if prefix else api
         self.sender = TelegramSender(
             self.telegram_api,
             clock=self.clock,
@@ -165,6 +174,7 @@ class Application:
             asyncio.create_task(self.engine.run(), name="engine-ticks"),
             asyncio.create_task(self.sampler.run(), name="spread-sampler"),
             asyncio.create_task(self.system_alerts.run(), name="system-alerts"),
+            asyncio.create_task(self.metrics.watch_event_loop(), name="event-loop-delay"),
         ]
         try:
             # Queued first, so that it precedes any opportunity alert.
@@ -212,8 +222,8 @@ class Application:
             exchanges=[c.exchange for c in self.connectors],
             assets=config.assets,
             threshold_bps=detection.min_net_profit_bps,
-            min_net_profit_usdt=detection.min_net_profit_usdt,
-            reference_size_usdt=detection.reference_trade_size_usdt,
+            min_net_profit_usdc=detection.min_net_profit_usdc,
+            reference_size_usdc=detection.reference_trade_size_usdc,
             min_persistence_ms=detection.min_persistence_ms,
             cooldown_s=config.alerts.telegram.cooldown_s,
             fees_to_verify=fees_to_verify,

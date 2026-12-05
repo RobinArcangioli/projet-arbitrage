@@ -29,7 +29,7 @@ from arbitrage.clock import NS_PER_S
 from arbitrage.engine.types import OpportunityKey
 from arbitrage.metrics import Metrics
 from arbitrage.models import ConnectorEvent, ConnectorEventKind, InvalidationReason
-from arbitrage.storage.migrate import apply_migrations
+from arbitrage.storage.migrate import apply_migrations, available_migrations
 from arbitrage.storage.records import utc_datetime
 from arbitrage.storage.writer import ConnectFn, StorageWriter
 from tests.helpers import FakeTime, wait_until
@@ -122,10 +122,10 @@ def writer_at(dsn: str, utc: datetime, metrics: Metrics | None = None) -> Storag
 async def test_migrations_are_applied_once(dsn: str) -> None:
     conn = await asyncpg.connect(dsn)
     try:
-        assert await apply_migrations(conn) == ["0001"]
+        assert await apply_migrations(conn) == ["0001", "0002"]
         assert await apply_migrations(conn) == []
-        rows = await conn.fetch("SELECT version, name FROM schema_migrations")
-        assert [tuple(row) for row in rows] == [("0001", "initial")]
+        rows = await conn.fetch("SELECT version, name FROM schema_migrations ORDER BY version")
+        assert [tuple(row) for row in rows] == [("0001", "initial"), ("0002", "usdc_reference")]
         for relation in (
             "opportunities",
             "spread_pairs",
@@ -137,6 +137,42 @@ async def test_migrations_are_applied_once(dsn: str) -> None:
             "opportunity_max_net_bps_distribution",
         ):
             assert await conn.fetchval("SELECT to_regclass($1) IS NOT NULL", relation), relation
+    finally:
+        await conn.close()
+
+
+async def test_usdc_migration_keeps_earlier_rows(dsn: str) -> None:
+    # A database created before D28: amounts in USDT columns, one row recorded.
+    initial = next(m for m in available_migrations() if m.version == "0001")
+    conn = await asyncpg.connect(dsn)
+    try:
+        await conn.execute(
+            "CREATE TABLE schema_migrations (version text PRIMARY KEY, name text NOT NULL,"
+            " applied_at timestamptz NOT NULL DEFAULT now())"
+        )
+        await conn.execute(initial.sql)
+        await conn.execute(
+            "INSERT INTO schema_migrations (version, name) VALUES ('0001', 'initial')"
+        )
+        await conn.execute(
+            "INSERT INTO opportunities (asset, symbol, buy_exchange, sell_exchange,"
+            " threshold_bps, max_net_bps, started_at, ended_at, duration_ms, close_reason,"
+            " min_net_profit_usdt, reference_size_usdt, max_at, gross_bps_at_max,"
+            " fees_bps_at_max, rebalancing_bps_at_max, net_profit_usdt_at_max, amount_at_max,"
+            " buy_vwap_at_max, sell_vwap_at_max, buy_fee_rate, sell_fee_rate,"
+            " buy_book_age_ms_at_max, sell_book_age_ms_at_max, max_profitable_size,"
+            " max_profit_usdt, max_size_limited_by)"
+            " VALUES ('BTC', 'BTC/USDT', 'binance', 'okx', 10, 12, now(), now(), 400,"
+            " 'below_threshold', 5, 5000, now(), 32, 20, 2, 6, 0.05, 100000, 100320, 0.001,"
+            " 0.001, 10, 10, 0.1, 12, 'profitability')"
+        )
+        assert await apply_migrations(conn) == ["0002"]
+        row = await conn.fetchrow(
+            "SELECT symbol, min_net_profit_usdc, reference_size_usdc, net_profit_usdc_at_max,"
+            " max_profit_usdc FROM opportunities"
+        )
+        assert row is not None
+        assert tuple(row) == ("BTC/USDT", D(5), D(5000), D(6), D(12))
     finally:
         await conn.close()
 
@@ -155,9 +191,9 @@ async def test_replayed_scenario_gives_exactly_one_row_and_two_messages(
     )
     assert rows == [
         (
-            "BTC/USDT",
+            "BTC/USDC",
             "binance",
-            "okx",
+            "mexc",
             "shutdown",
             result.config.detection.min_net_profit_bps,  # threshold of config/config.yaml
             closed.max_net_bps,
@@ -171,8 +207,8 @@ async def test_replayed_scenario_gives_exactly_one_row_and_two_messages(
     assert sorted(events) == [
         ("binance", "connected", ""),
         ("binance", "disconnected", "stopped"),
-        ("okx", "connected", ""),
-        ("okx", "disconnected", "stopped"),
+        ("mexc", "connected", ""),
+        ("mexc", "disconnected", "stopped"),
     ]
 
 
@@ -191,7 +227,7 @@ async def test_one_opportunity_gives_exactly_one_row_and_two_messages(dsn: str) 
     )
     assert rows == [
         (
-            "BTC/USDT",
+            "BTC/USDC",
             "binance",
             "okx",
             D(10),
@@ -213,7 +249,7 @@ async def test_events_and_samples_go_to_daily_partitions(dsn: str) -> None:
             ConnectorEventKind.DISCONNECTED,
             "okx",
             at_utc_ns=now_ns,
-            symbol="BTC/USDT",
+            symbol="BTC/USDC",
             reason=InvalidationReason.DISCONNECTED,
             detail="NetworkError: connection reset",
         )
@@ -229,7 +265,7 @@ async def test_events_and_samples_go_to_daily_partitions(dsn: str) -> None:
         (
             now,
             "okx",
-            "BTC/USDT",
+            "BTC/USDC",
             "disconnected",
             "disconnected",
             "NetworkError: connection reset",
@@ -241,10 +277,10 @@ async def test_events_and_samples_go_to_daily_partitions(dsn: str) -> None:
         "SELECT sampled_at, asset, symbol, buy_exchange, sell_exchange, net_bps"
         " FROM spread_samples_view ORDER BY sampled_at, buy_exchange",
     ) == [
-        (now, "BTC", "BTC/USDT", "binance", "okx", D("12.35")),
-        (now, "BTC", "BTC/USDT", "okx", "binance", None),
-        (tomorrow, "BTC", "BTC/USDT", "binance", "okx", D("-3.50")),
-        (tomorrow, "BTC", "BTC/USDT", "okx", "binance", D("1.00")),
+        (now, "BTC", "BTC/USDC", "binance", "okx", D("12.35")),
+        (now, "BTC", "BTC/USDC", "okx", "binance", None),
+        (tomorrow, "BTC", "BTC/USDC", "binance", "okx", D("-3.50")),
+        (tomorrow, "BTC", "BTC/USDC", "okx", "binance", D("1.00")),
     ]
     assert await partitions(dsn) == {"spread_samples_20261123", "spread_samples_20261124"}
     assert len(await fetch(dsn, "SELECT id FROM spread_pairs")) == 2
@@ -317,7 +353,7 @@ async def test_summary_views(dsn: str) -> None:
         duration_ms=1500.0,
     )
     eth = dataclasses.replace(
-        btc, key=OpportunityKey("ETH/USDT", "binance", "okx"), duration_ms=100.0
+        btc, key=OpportunityKey("ETH/USDC", "binance", "okx"), duration_ms=100.0
     )
     pipeline.writer.on_opportunity_closed(later)
     pipeline.writer.on_opportunity_closed(eth)
@@ -364,7 +400,7 @@ def expand_grafana_macros(raw_sql: str) -> str:
         r"date_trunc('minute', \1) AS time",
         text,
     )
-    text = text.replace("$symbol", "'BTC/USDT', 'ETH/USDT'").replace("$threshold_bps", "10")
+    text = text.replace("$symbol", "'BTC/USDC', 'ETH/USDC'").replace("$threshold_bps", "10")
     assert "$" not in text, text
     return text
 

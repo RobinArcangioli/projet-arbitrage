@@ -65,7 +65,7 @@ class MarketDataDispatcher:
                 price_precision=_text(spec.price_precision),
                 amount_precision=_text(spec.amount_precision),
                 min_amount=_text(spec.min_amount),
-                min_cost_usdt=_text(spec.min_cost_usdt),
+                min_cost_usdc=_text(spec.min_cost_usdc),
             )
 
     def on_book_update(self, update: OrderBookUpdate) -> None:

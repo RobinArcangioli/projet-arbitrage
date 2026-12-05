@@ -15,8 +15,8 @@ from arbitrage.models import MarketSpec, OrderBook
 
 @dataclass(frozen=True, slots=True)
 class SizeSettings:
-    reference_trade_size_usdt: Decimal
-    max_trade_size_usdt: Decimal
+    reference_trade_size_usdc: Decimal
+    max_trade_size_usdc: Decimal
     rebalancing_cost_bps: Decimal
 
 
@@ -52,11 +52,11 @@ def evaluate_pair(
 ) -> PairEvaluation | Unavailable:
     """Buy on ``buy_book``'s asks and sell on ``sell_book``'s bids.
 
-    The reference amount is what ``reference_trade_size_usdt`` (before fees) buys on the
+    The reference amount is what ``reference_trade_size_usdc`` (before fees) buys on the
     buy exchange, rounded down to a valid amount on both exchanges; the same amount is
     sold on the other exchange. The books must be valid (checked by the caller).
     """
-    amount = amount_for_notional(buy_book.asks, sizes.reference_trade_size_usdt)
+    amount = amount_for_notional(buy_book.asks, sizes.reference_trade_size_usdc)
     if amount is None:
         return Unavailable.INSUFFICIENT_DEPTH
     rounded = common_amount(buy_spec, sell_spec, amount)
@@ -66,8 +66,8 @@ def evaluate_pair(
     sell = fill_amount(sell_book.bids, rounded)
     if buy is None or sell is None:
         return Unavailable.INSUFFICIENT_DEPTH
-    if below_minimum(buy_spec, rounded, buy.notional_usdt) or below_minimum(
-        sell_spec, rounded, sell.notional_usdt
+    if below_minimum(buy_spec, rounded, buy.notional_usdc) or below_minimum(
+        sell_spec, rounded, sell.notional_usdc
     ):
         return Unavailable.BELOW_MINIMUM
     reference = trade_economics(
@@ -85,7 +85,7 @@ def evaluate_pair(
         buy_fee_rate=buy_fee_rate,
         sell_fee_rate=sell_fee_rate,
         rebalancing_cost_bps=sizes.rebalancing_cost_bps,
-        max_notional_usdt=sizes.max_trade_size_usdt,
+        max_notional_usdc=sizes.max_trade_size_usdc,
     )
     return PairEvaluation(
         symbol=buy_book.symbol,

@@ -57,7 +57,7 @@ def _setup() -> tuple[ManualClock, BookStore, HealthReporter]:
     clock = ManualClock(start_monotonic_ns=1)
     store = BookStore(clock, TEST_FRESHNESS)
     reporter = HealthReporter(
-        connectors=[StaticConnector("binance", ["BTC/USDT", "ETH/USDT"])],
+        connectors=[StaticConnector("binance", ["BTC/USDC", "ETH/USDC"])],
         store=store,
         clock=clock,
         startup_grace_s=60,
@@ -77,59 +77,59 @@ def test_status_progression() -> None:
     clock, store, reporter = _setup()
     assert reporter.report()["status"] == "starting"
 
-    _feed(clock, store, "BTC/USDT")
+    _feed(clock, store, "BTC/USDC")
     assert reporter.report()["status"] == "starting"  # within grace, not all valid
-    _feed(clock, store, "ETH/USDT")
+    _feed(clock, store, "ETH/USDC")
     report = reporter.report()
     assert report["status"] == "ok"
     assert report["books_valid"] == report["books_total"] == 2
 
     clock.advance_ms(61_000)  # past grace; books are now stale
     assert reporter.report()["status"] == "down"
-    _feed(clock, store, "BTC/USDT")
+    _feed(clock, store, "BTC/USDC")
     assert reporter.report()["status"] == "degraded"
 
 
 def test_outage_within_grace_is_not_masked() -> None:
     clock, store, reporter = _setup()
-    _feed(clock, store, "BTC/USDT")
-    _feed(clock, store, "ETH/USDT")
+    _feed(clock, store, "BTC/USDC")
+    _feed(clock, store, "ETH/USDC")
     assert reporter.report()["status"] == "ok"
-    store.invalidate("binance", "ETH/USDT", InvalidationReason.DISCONNECTED)
+    store.invalidate("binance", "ETH/USDC", InvalidationReason.DISCONNECTED)
     assert reporter.report()["status"] == "degraded"
-    store.invalidate("binance", "BTC/USDT", InvalidationReason.DISCONNECTED)
+    store.invalidate("binance", "BTC/USDC", InvalidationReason.DISCONNECTED)
     clock.advance_ms(1_000)  # still within the startup grace period
     assert reporter.report()["status"] == "down"
 
 
 def test_quiet_books_stay_valid_while_the_connection_is_alive() -> None:
     clock, store, reporter = _setup()
-    _feed(clock, store, "BTC/USDT")
-    _feed(clock, store, "ETH/USDT")
+    _feed(clock, store, "BTC/USDC")
+    _feed(clock, store, "ETH/USDC")
     clock.advance_ms(5_000)  # unchanged books, older than max_book_age_ms
-    _feed(clock, store, "BTC/USDT")
+    _feed(clock, store, "BTC/USDC")
     store.mark_alive("binance", clock.monotonic_ns())  # but the connection is delivering
     report = reporter.report()
     books = report["exchanges"]["binance"]["books"]
     assert report["status"] == "ok"
-    assert (books["BTC/USDT"]["freshness"], books["ETH/USDT"]["freshness"]) == (
+    assert (books["BTC/USDC"]["freshness"], books["ETH/USDC"]["freshness"]) == (
         "updated",
         "quiet",
     )
 
     clock.advance_ms(1_501)  # silence on the connection: quiet books are dropped
     report = reporter.report()
-    assert report["exchanges"]["binance"]["books"]["ETH/USDT"]["freshness"] == "stale"
+    assert report["exchanges"]["binance"]["books"]["ETH/USDC"]["freshness"] == "stale"
     assert report["books_valid"] == 0
 
 
 def test_report_details() -> None:
     clock, store, reporter = _setup()
-    _feed(clock, store, "BTC/USDT")
-    store.invalidate("binance", "ETH/USDT", InvalidationReason.SEQUENCE_GAP)
+    _feed(clock, store, "BTC/USDC")
+    store.invalidate("binance", "ETH/USDC", InvalidationReason.SEQUENCE_GAP)
     clock.advance_ms(12.5)
     books = reporter.report()["exchanges"]["binance"]["books"]
-    assert books["BTC/USDT"] == {
+    assert books["BTC/USDC"] == {
         "valid": True,
         "status": "live",
         "reason": None,
@@ -140,22 +140,22 @@ def test_report_details() -> None:
         "best_ask": "101",
         "levels": [1, 1],
     }
-    assert books["ETH/USDT"]["status"] == "syncing"
-    assert books["ETH/USDT"]["reason"] == "sequence_gap"
+    assert books["ETH/USDC"]["status"] == "syncing"
+    assert books["ETH/USDC"]["reason"] == "sequence_gap"
 
 
 def test_markets_not_listed_are_reported_apart_and_not_counted() -> None:
     clock, store, reporter = _setup()
-    _feed(clock, store, "BTC/USDT")
-    store.invalidate("binance", "ETH/USDT", InvalidationReason.NOT_LISTED)
+    _feed(clock, store, "BTC/USDC")
+    store.invalidate("binance", "ETH/USDC", InvalidationReason.NOT_LISTED)
     report = reporter.report()
     binance = report["exchanges"]["binance"]
     assert report["status"] == "ok"
     assert report["books_valid"] == report["books_total"] == 1
-    assert list(binance["books"]) == ["BTC/USDT"]
-    assert binance["not_listed"] == ["ETH/USDT"]
+    assert list(binance["books"]) == ["BTC/USDC"]
+    assert binance["not_listed"] == ["ETH/USDC"]
 
-    _feed(clock, store, "ETH/USDT")  # listed later: monitored again
+    _feed(clock, store, "ETH/USDC")  # listed later: monitored again
     report = reporter.report()
     assert report["books_valid"] == report["books_total"] == 2
     assert report["exchanges"]["binance"]["not_listed"] == []
@@ -163,7 +163,7 @@ def test_markets_not_listed_are_reported_apart_and_not_counted() -> None:
 
 def test_books_of_a_late_stream_are_reported_as_lagging() -> None:
     clock, store, reporter = _setup()
-    _feed(clock, store, "ETH/USDT")
+    _feed(clock, store, "ETH/USDC")
     received_utc_ns = 1_700_000_000_000_000_000
     store.apply(
         make_book(
@@ -177,7 +177,7 @@ def test_books_of_a_late_stream_are_reported_as_lagging() -> None:
     report = reporter.report()
     binance = report["exchanges"]["binance"]
     assert binance["lagging"] is True
-    assert binance["books"]["BTC/USDT"]["lag_ms"] == 3812.0
+    assert binance["books"]["BTC/USDC"]["lag_ms"] == 3812.0
     assert [book["freshness"] for book in binance["books"].values()] == ["lagging"] * 2
     assert report["books_valid"] == 0
 
@@ -209,30 +209,30 @@ def test_report_shows_market_constraints() -> None:
         [
             MarketSpec(
                 exchange="binance",
-                symbol="BTC/USDT",
-                market_id="BTCUSDT",
+                symbol="BTC/USDC",
+                market_id="BTCUSDC",
                 precision_mode=PrecisionMode.TICK_SIZE,
                 price_precision=Decimal("0.01"),
                 amount_precision=Decimal("0.00001"),
                 min_amount=Decimal("0.00001"),
-                min_cost_usdt=Decimal(5),
+                min_cost_usdc=Decimal(5),
             )
         ]
     )
     reporter = HealthReporter(
-        connectors=[StaticConnector("binance", ["BTC/USDT"])],
+        connectors=[StaticConnector("binance", ["BTC/USDC"])],
         store=store,
         clock=clock,
         markets=registry,
     )
-    _feed(clock, store, "BTC/USDT")
-    market = reporter.report()["exchanges"]["binance"]["books"]["BTC/USDT"]["market"]
+    _feed(clock, store, "BTC/USDC")
+    market = reporter.report()["exchanges"]["binance"]["books"]["BTC/USDC"]["market"]
     assert market == {
-        "id": "BTCUSDT",
+        "id": "BTCUSDC",
         "precision_mode": "tick_size",
         "amount_precision_mode": "tick_size",
         "price_precision": "0.01",
         "amount_precision": "0.00001",
         "min_amount": "0.00001",
-        "min_cost_usdt": "5",
+        "min_cost_usdc": "5",
     }

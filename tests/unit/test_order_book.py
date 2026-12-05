@@ -52,7 +52,7 @@ def _status(entry: BookEntry) -> BookStatus:
 def test_store_lifecycle() -> None:
     clock = ManualClock()
     store = BookStore(clock, TEST_FRESHNESS)
-    entry = store.register("binance", "BTC/USDT")
+    entry = store.register("binance", "BTC/USDC")
     assert _status(entry) is BookStatus.SYNCING
     assert not store.is_valid(entry, clock.monotonic_ns())
 
@@ -66,7 +66,7 @@ def test_store_lifecycle() -> None:
     # Stale (spec 3.4: age < max_book_age_ms) and no sign of life.
     assert not store.is_valid(entry, clock.monotonic_ns())
 
-    store.invalidate("binance", "BTC/USDT", InvalidationReason.SEQUENCE_GAP)
+    store.invalidate("binance", "BTC/USDC", InvalidationReason.SEQUENCE_GAP)
     assert _status(entry) is BookStatus.SYNCING
     assert entry.invalid_reason is InvalidationReason.SEQUENCE_GAP
     assert entry.book is not None  # last book kept for diagnostics
@@ -117,7 +117,7 @@ def test_quiet_book_stays_valid_while_every_connection_is_alive() -> None:
     store.mark_alive("binance", clock.monotonic_ns())
     assert check() == (Freshness.STALE, False)
 
-    store.invalidate("binance", "BTC/USDT", InvalidationReason.DISCONNECTED)
+    store.invalidate("binance", "BTC/USDC", InvalidationReason.DISCONNECTED)
     # A resynchronising book is never valid, whatever its age.
     entry.book = make_book([("100", "1")], [("101", "1")], received_mono_ns=clock.monotonic_ns())
     assert check() == (Freshness.UPDATED, False)
@@ -138,7 +138,7 @@ UTC0_MS = 1_700_000_000_000  # exchange clock, ms
 
 
 def _timed_book(
-    clock: ManualClock, lag_ms: float | None, *, exchange: str = "mexc", symbol: str = "BTC/USDT"
+    clock: ManualClock, lag_ms: float | None, *, exchange: str = "mexc", symbol: str = "BTC/USDC"
 ) -> OrderBook:
     """A book received now, ``lag_ms`` after its exchange timestamp (None: no timestamp)."""
     received_utc_ns = (UTC0_MS + clock.monotonic_ns() // MS) * MS
@@ -180,15 +180,15 @@ def test_a_book_received_late_is_excluded_until_an_update_arrives_in_time() -> N
 def test_a_late_update_excludes_every_book_of_its_exchange_for_max_book_age() -> None:
     clock = ManualClock()
     store = BookStore(clock, TEST_FRESHNESS)
-    btc = store.apply(_timed_book(clock, 120, symbol="BTC/USDT"))
-    sol = store.apply(_timed_book(clock, None, symbol="SOL/USDT"))  # REST snapshot
+    btc = store.apply(_timed_book(clock, 120, symbol="BTC/USDC"))
+    sol = store.apply(_timed_book(clock, None, symbol="SOL/USDC"))  # REST snapshot
     okx = store.apply(_timed_book(clock, 120, exchange="okx"))
     clock.advance_ms(2000)  # SOL and OKX unchanged since, on live connections
     store.mark_alive("mexc", clock.monotonic_ns())
     store.mark_alive("okx", clock.monotonic_ns())
     assert _check(store, sol, clock) == (Freshness.QUIET, True)
 
-    store.apply(_timed_book(clock, 8900, symbol="BTC/USDT"))  # the connection is late
+    store.apply(_timed_book(clock, 8900, symbol="BTC/USDC"))  # the connection is late
     assert store.exchange_lagging("mexc", clock.monotonic_ns())
     assert _check(store, btc, clock) == (Freshness.LAGGING, False)
     assert _check(store, sol, clock) == (Freshness.LAGGING, False)  # may hide changes
@@ -207,18 +207,18 @@ def test_the_first_book_of_a_sync_is_not_judged_by_its_own_lag() -> None:
     # old on a quiet market, although the book is current.
     clock = ManualClock()
     store = BookStore(clock, TEST_FRESHNESS)
-    tao = store.apply(_timed_book(clock, 4921, symbol="TAO/USDT"), first_after_sync=True)
+    tao = store.apply(_timed_book(clock, 4921, symbol="TAO/USDC"), first_after_sync=True)
     assert _check(store, tao, clock) == (Freshness.UPDATED, True)
     assert not store.exchange_lagging("mexc", clock.monotonic_ns())
 
     clock.advance_ms(100)
-    store.apply(_timed_book(clock, 4921, symbol="TAO/USDT"))  # its next update is judged
+    store.apply(_timed_book(clock, 4921, symbol="TAO/USDC"))  # its next update is judged
     assert _check(store, tao, clock) == (Freshness.LAGGING, False)
 
     # A late stream still shows on the other books of the connection.
     clock.advance_ms(1500)
     btc = store.apply(_timed_book(clock, 120), first_after_sync=True)
-    store.apply(_timed_book(clock, 120, symbol="TAO/USDT"))
+    store.apply(_timed_book(clock, 120, symbol="TAO/USDC"))
     assert _check(store, tao, clock) == (Freshness.UPDATED, True)
     store.apply(_timed_book(clock, 3000))
     assert _check(store, tao, clock) == (Freshness.LAGGING, False)
@@ -235,9 +235,9 @@ def test_a_stale_book_stays_stale_whatever_its_lag() -> None:
 
 def test_store_iteration_and_lookup() -> None:
     store = BookStore(ManualClock(), TEST_FRESHNESS)
-    store.register("binance", "BTC/USDT")
-    store.register("binance", "ETH/USDT")
-    store.register("binance", "BTC/USDT")
+    store.register("binance", "BTC/USDC")
+    store.register("binance", "ETH/USDC")
+    store.register("binance", "BTC/USDC")
     assert len(store) == 2
-    assert {e.symbol for e in store} == {"BTC/USDT", "ETH/USDT"}
-    assert store.get("okx", "BTC/USDT") is None
+    assert {e.symbol for e in store} == {"BTC/USDC", "ETH/USDC"}
+    assert store.get("okx", "BTC/USDC") is None

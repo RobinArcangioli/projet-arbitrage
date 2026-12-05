@@ -2,7 +2,7 @@
 
 An opportunity of a key ``(asset, buy exchange, sell exchange)`` is *above* when its
 latest evaluation exists (both books valid, depth and minimums satisfied) and
-``net_bps >= min_net_profit_bps`` and ``net_profit_usdt >= min_net_profit_usdt``.
+``net_bps >= min_net_profit_bps`` and ``net_profit_usdc >= min_net_profit_usdc``.
 
 * start: the first evaluation above the threshold;
 * open: once it has lasted ``min_persistence_ms`` (``OpportunityOpened``, alert 1);
@@ -61,15 +61,15 @@ class OpportunityTracker:
         key: OpportunityKey,
         *,
         threshold_bps: Decimal,
-        min_net_profit_usdt: Decimal,
-        reference_size_usdt: Decimal,
+        min_net_profit_usdc: Decimal,
+        reference_size_usdc: Decimal,
         min_persistence_ms: int,
         close_grace_ms: int,
     ) -> None:
         self.key = key
         self._threshold_bps = threshold_bps
-        self._min_profit_usdt = min_net_profit_usdt
-        self._reference_size_usdt = reference_size_usdt
+        self._min_profit_usdc = min_net_profit_usdc
+        self._reference_size_usdc = reference_size_usdc
         self._persistence_ns = min_persistence_ms * NS_PER_MS
         self._grace_ns = close_grace_ms * NS_PER_MS
         self._run: _Run | None = None
@@ -84,7 +84,7 @@ class OpportunityTracker:
         return (
             evaluation is not None
             and evaluation.net_bps >= self._threshold_bps
-            and evaluation.net_profit_usdt >= self._min_profit_usdt
+            and evaluation.net_profit_usdc >= self._min_profit_usdc
         )
 
     def observe(
@@ -150,8 +150,8 @@ class OpportunityTracker:
             OpportunityOpened(
                 key=self.key,
                 threshold_bps=self._threshold_bps,
-                min_net_profit_usdt=self._min_profit_usdt,
-                reference_size_usdt=self._reference_size_usdt,
+                min_net_profit_usdc=self._min_profit_usdc,
+                reference_size_usdc=self._reference_size_usdc,
                 started_utc_ns=run.started_utc_ns,
                 opened_utc_ns=now_utc_ns,
                 evaluation=run.latest,
@@ -168,8 +168,8 @@ class OpportunityTracker:
             OpportunityClosed(
                 key=self.key,
                 threshold_bps=self._threshold_bps,
-                min_net_profit_usdt=self._min_profit_usdt,
-                reference_size_usdt=self._reference_size_usdt,
+                min_net_profit_usdc=self._min_profit_usdc,
+                reference_size_usdc=self._reference_size_usdc,
                 started_utc_ns=run.started_utc_ns,
                 ended_utc_ns=end_utc_ns,
                 duration_ms=duration_ms,

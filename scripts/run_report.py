@@ -435,7 +435,7 @@ SELECT symbol, buy_exchange, sell_exchange, count(*) AS opportunities,
        min(threshold_bps) AS threshold_bps, max(max_net_bps) AS max_net_bps,
        percentile_cont(0.5) WITHIN GROUP (ORDER BY duration_ms) AS median_ms,
        max(duration_ms) AS max_ms,
-       sum(net_profit_usdt_at_max) AS profit_at_reference_usdt,
+       sum(net_profit_usdc_at_max) AS profit_at_reference_usdc,
        string_agg(DISTINCT close_reason, ' ') AS close_reasons
 FROM opportunities
 WHERE started_at >= :'start' AND started_at < :'end'
@@ -445,8 +445,8 @@ ORDER BY count(*) DESC, max(max_net_bps) DESC;
 
 TOP_OPPORTUNITIES = """
 SELECT id, symbol, buy_exchange, sell_exchange, threshold_bps, max_net_bps, started_at,
-       duration_ms, close_reason, net_profit_usdt_at_max, max_profitable_size,
-       max_profit_usdt, max_size_limited_by, buy_book_age_ms_at_max, sell_book_age_ms_at_max
+       duration_ms, close_reason, net_profit_usdc_at_max, max_profitable_size,
+       max_profit_usdc, max_size_limited_by, buy_book_age_ms_at_max, sell_book_age_ms_at_max
 FROM opportunities
 WHERE started_at >= :'start' AND started_at < :'end'
 ORDER BY max_net_bps DESC, started_at
@@ -642,6 +642,13 @@ def report_engine(prom: Prometheus, window: Window) -> None:
         f" p99 {fmt_us(quantiles[0.99].get(()))}, p99.9 {fmt_us(quantiles[0.999].get(()))}"
         " (target: under 1 ms on average, §6.4)"
     )
+    delay = prom.quantiles("arb_event_loop_delay_seconds", (0.5, 0.99, 0.999))
+    delay_mean = prom.mean("arb_event_loop_delay_seconds").get((), None)
+    print(
+        f"  event loop delay: mean {fmt_ms(delay_mean)}, p50 {fmt_ms(delay[0.5].get(()))},"
+        f" p99 {fmt_ms(delay[0.99].get(()))}, p99.9 {fmt_ms(delay[0.999].get(()))}"
+        " (wait of a received frame while the process is busy; part of the latencies above)"
+    )
 
 
 def report_opportunities(prom: Prometheus, host: Host | None, window: Window) -> None:
@@ -671,7 +678,7 @@ def report_opportunities(prom: Prometheus, host: Host | None, window: Window) ->
                     f"[{float(p['threshold_bps']):g} : {float(p['max_net_bps']):.2f}]",
                     fmt_ms(float(p["median_ms"]) / 1000),
                     fmt_ms(float(p["max_ms"]) / 1000),
-                    f"{float(p['profit_at_reference_usdt']):.2f} USDT",
+                    f"{float(p['profit_at_reference_usdc']):.2f} USDC",
                     p["close_reasons"],
                 ]
                 for p in pairs
@@ -701,8 +708,8 @@ def report_opportunities(prom: Prometheus, host: Host | None, window: Window) ->
                         f"[{float(o['threshold_bps']):g} : {float(o['max_net_bps']):.2f}]",
                         fmt_ms(float(o["duration_ms"]) / 1000),
                         o["close_reason"],
-                        f"{float(o['net_profit_usdt_at_max']):.2f}",
-                        f"{float(o['max_profit_usdt']):.2f}" if o["max_profit_usdt"] else "-",
+                        f"{float(o['net_profit_usdc_at_max']):.2f}",
+                        f"{float(o['max_profit_usdc']):.2f}" if o["max_profit_usdc"] else "-",
                         o["max_size_limited_by"] or "-",
                         f"{float(o['buy_book_age_ms_at_max']):.0f}/"
                         f"{float(o['sell_book_age_ms_at_max']):.0f} ms",

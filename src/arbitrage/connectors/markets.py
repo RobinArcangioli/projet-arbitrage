@@ -4,10 +4,10 @@ extracts its trading constraints.
 Symbol normalisation is ccxt's: every exchange's native market id and currency codes are
 mapped to unified ``BASE/QUOTE`` symbols when the markets are loaded over REST. The
 mapping is verified here instead of being trusted blindly, because an alias can silently
-point at another asset (Bitfinex calls Tether ``UST``; ccxt maps it to ``USDT`` through
+point at another asset (Bitfinex calls USD Coin ``UDC``; ccxt maps it to ``USDC`` through
 ``commonCurrencies`` in ``ccxt/bitfinex.py``, and Bitfinex's own currency map confirms
-``UST`` is "Tether USDt": https://api-pub.bitfinex.com/v2/conf/pub:map:currency:label,
-endpoint documented at https://docs.bitfinex.com/reference/rest-public-conf).
+``UDC`` is "USDc": https://api-pub.bitfinex.com/v2/conf/pub:map:currency:label, endpoint
+documented at https://docs.bitfinex.com/reference/rest-public-conf, checked 2026-12-04).
 """
 
 from __future__ import annotations
@@ -98,5 +98,5 @@ def market_spec_from_ccxt(
         price_precision=_optional_decimal(precision.get("price")),
         amount_precision=_optional_decimal(precision.get("amount")),
         min_amount=_limit(market, "amount"),
-        min_cost_usdt=_limit(market, "cost"),
+        min_cost_usdc=_limit(market, "cost"),
     )

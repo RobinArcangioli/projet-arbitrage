@@ -4,7 +4,7 @@ Per threshold: opportunities (count, per hour, time open, durations, best net sp
 theoretical profit and alerts; per pair (asset, buy exchange, sell exchange): the same
 details. Profits are taken from the evaluation at opening, the moment an alert is sent:
 at the reference size, and at the maximum profitable size (capped by
-``max_trade_size_usdt``). They are theoretical upper bounds: the replay does not model
+``max_trade_size_usdc``). They are theoretical upper bounds: the replay does not model
 execution latency, liquidity taken by other traders, balances or transfers.
 """
 
@@ -39,9 +39,9 @@ class Opportunity:
     duration_s: float
     max_net_bps: Decimal
     net_bps_at_open: Decimal
-    profit_at_open_usdt: Decimal  # at the reference size
-    max_size_at_open_usdt: Decimal  # buy notional of the maximum profitable size
-    max_profit_at_open_usdt: Decimal
+    profit_at_open_usdc: Decimal  # at the reference size
+    max_size_at_open_usdc: Decimal  # buy notional of the maximum profitable size
+    max_profit_at_open_usdc: Decimal
     ended_with_recording: bool
 
 
@@ -55,8 +55,8 @@ class Summary:
     median_duration_s: float | None
     longest_s: float | None
     max_net_bps: Decimal | None
-    profit_at_open_usdt: Decimal
-    max_profit_at_open_usdt: Decimal
+    profit_at_open_usdc: Decimal
+    max_profit_at_open_usdc: Decimal
 
 
 @dataclass(frozen=True, slots=True)
@@ -96,9 +96,9 @@ def _row(closed: OpportunityClosed, opening: OpportunityOpened | None) -> Opport
         duration_s=closed.duration_ms / 1000,
         max_net_bps=closed.max_net_bps,
         net_bps_at_open=evaluation.net_bps,
-        profit_at_open_usdt=evaluation.net_profit_usdt,
-        max_size_at_open_usdt=best.buy.notional_usdt if best is not None else Decimal(0),
-        max_profit_at_open_usdt=best.net_profit_usdt if best is not None else Decimal(0),
+        profit_at_open_usdc=evaluation.net_profit_usdc,
+        max_size_at_open_usdc=best.buy.notional_usdc if best is not None else Decimal(0),
+        max_profit_at_open_usdc=best.net_profit_usdc if best is not None else Decimal(0),
         ended_with_recording=closed.reason is CloseReason.SHUTDOWN,
     )
 
@@ -112,8 +112,8 @@ def summarize(rows: Sequence[Opportunity], hours: float) -> Summary:
         median_duration_s=statistics.median(durations) if durations else None,
         longest_s=max(durations) if durations else None,
         max_net_bps=max((row.max_net_bps for row in rows), default=None),
-        profit_at_open_usdt=sum((row.profit_at_open_usdt for row in rows), Decimal(0)),
-        max_profit_at_open_usdt=sum((row.max_profit_at_open_usdt for row in rows), Decimal(0)),
+        profit_at_open_usdc=sum((row.profit_at_open_usdc for row in rows), Decimal(0)),
+        max_profit_at_open_usdc=sum((row.max_profit_at_open_usdc for row in rows), Decimal(0)),
     )
 
 
@@ -169,10 +169,10 @@ class BacktestReport:
 
     @property
     def min_profit_floor_bps(self) -> Decimal:
-        """Net spread that ``min_net_profit_usdt`` requires at the reference size: lower
+        """Net spread that ``min_net_profit_usdc`` requires at the reference size: lower
         thresholds cannot open more opportunities."""
         detection = self.result.config.detection
-        return detection.min_net_profit_usdt / detection.reference_trade_size_usdt * 10_000
+        return detection.min_net_profit_usdc / detection.reference_trade_size_usdc * 10_000
 
     # -- rendering -----------------------------------------------------------------------
 
@@ -188,8 +188,8 @@ class BacktestReport:
             f"({_duration(stats.replayed_seconds)}), revision {header.revision}",
             f"Exchanges: {', '.join(e.value for e in config.enabled_exchanges)}",
             f"Symbols: {', '.join(config.symbols)}",
-            f"Settings: reference size {_usdt(detection.reference_trade_size_usdt)}, "
-            f"min profit {_usdt(detection.min_net_profit_usdt)}, "
+            f"Settings: reference size {_usdc(detection.reference_trade_size_usdc)}, "
+            f"min profit {_usdc(detection.min_net_profit_usdc)}, "
             f"persistence {detection.min_persistence_ms} ms, "
             f"grace {detection.close_grace_ms} ms, "
             f"rebalancing {detection.rebalancing_cost_bps} bps, "
@@ -224,8 +224,8 @@ class BacktestReport:
                     _duration(s.median_duration_s),
                     _duration(s.longest_s),
                     _bps(s.max_net_bps),
-                    _usdt(s.profit_at_open_usdt),
-                    _usdt(s.max_profit_at_open_usdt),
+                    _usdc(s.profit_at_open_usdc),
+                    _usdc(s.max_profit_at_open_usdc),
                     str(item.alerts_open + item.alerts_close),
                 )
             )
@@ -234,8 +234,8 @@ class BacktestReport:
         if any(item.threshold_bps < floor_bps for item in self.thresholds):
             lines.append(
                 f"  Thresholds under {_bps(floor_bps)} act as about {_bps(floor_bps)}: an "
-                f"opportunity also needs min_net_profit_usdt "
-                f"({_usdt(detection.min_net_profit_usdt)}) at the reference size."
+                f"opportunity also needs min_net_profit_usdc "
+                f"({_usdc(detection.min_net_profit_usdc)}) at the reference size."
             )
         lines += self._best_spread_lines(pairs)
         for item in self.thresholds:
@@ -253,7 +253,7 @@ class BacktestReport:
                         _duration(s.open_s),
                         _duration(s.longest_s),
                         _bps(s.max_net_bps),
-                        _usdt(s.profit_at_open_usdt),
+                        _usdc(s.profit_at_open_usdc),
                     )
                 )
             lines += _table(rows)
@@ -292,7 +292,7 @@ class BacktestReport:
                     str(key),
                     _bps(evaluation.net_bps),
                     f"{_utc(evaluation.at_utc_ns):%Y-%m-%d %H:%M:%S}",
-                    _usdt(evaluation.net_profit_usdt),
+                    _usdc(evaluation.net_profit_usdc),
                 )
             )
         lines += _table(rows)
@@ -349,7 +349,7 @@ class BacktestReport:
                     "sell": key.sell_exchange,
                     "net_bps": str(evaluation.net_bps),
                     "at_utc": _utc(evaluation.at_utc_ns).isoformat(),
-                    "net_profit_usdt": str(evaluation.net_profit_usdt),
+                    "net_profit_usdc": str(evaluation.net_profit_usdc),
                 }
                 for key, evaluation in self.best_spreads
             ],
@@ -379,8 +379,8 @@ def _summary_json(summary: Summary) -> dict[str, Any]:
         "median_duration_s": summary.median_duration_s,
         "longest_s": summary.longest_s,
         "max_net_bps": None if summary.max_net_bps is None else str(summary.max_net_bps),
-        "profit_at_open_usdt": str(summary.profit_at_open_usdt),
-        "max_profit_at_open_usdt": str(summary.max_profit_at_open_usdt),
+        "profit_at_open_usdc": str(summary.profit_at_open_usdc),
+        "max_profit_at_open_usdc": str(summary.max_profit_at_open_usdc),
     }
 
 
@@ -393,9 +393,9 @@ def _opportunity_json(row: Opportunity) -> dict[str, Any]:
         "duration_s": round(row.duration_s, 3),
         "max_net_bps": str(row.max_net_bps),
         "net_bps_at_open": str(row.net_bps_at_open),
-        "profit_at_open_usdt": str(row.profit_at_open_usdt),
-        "max_size_at_open_usdt": str(row.max_size_at_open_usdt),
-        "max_profit_at_open_usdt": str(row.max_profit_at_open_usdt),
+        "profit_at_open_usdc": str(row.profit_at_open_usdc),
+        "max_size_at_open_usdc": str(row.max_size_at_open_usdc),
+        "max_profit_at_open_usdc": str(row.max_profit_at_open_usdc),
         "ended_with_recording": row.ended_with_recording,
     }
 
@@ -449,5 +449,5 @@ def _bps(value: Decimal | None) -> str:
     return "-" if value is None else f"{value.quantize(_TENTH)} bps"
 
 
-def _usdt(value: Decimal) -> str:
-    return f"{value.quantize(_CENT)} USDT"
+def _usdc(value: Decimal) -> str:
+    return f"{value.quantize(_CENT)} USDC"

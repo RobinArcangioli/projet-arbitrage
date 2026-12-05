@@ -41,17 +41,17 @@ BASE_CONFIG: dict[str, Any] = {
     "http": {"host": "127.0.0.1", "port": 8100},
     "exchanges": {"binance": {"enabled": True}, "okx": {"enabled": False}},
     "assets": ["BTC", "ETH", "SOL"],
-    "reference_currency": "USDT",
+    "reference_currency": "USDC",
     "detection": {
         "order_book_depth": 20,
         "max_book_age_ms": 1500,
         "max_exchange_lag_ms": 1000,
         "min_net_profit_bps": 10,
-        "min_net_profit_usdt": 5,
+        "min_net_profit_usdc": 5,
         "min_persistence_ms": 300,
         "close_grace_ms": 200,
-        "reference_trade_size_usdt": 5000,
-        "max_trade_size_usdt": 50000,
+        "reference_trade_size_usdc": 5000,
+        "max_trade_size_usdc": 50000,
         "rebalancing_cost_bps": 2,
     },
 }
@@ -96,11 +96,11 @@ TEST_FEES = make_fees()
 
 def market_spec(
     exchange: str = "binance",
-    symbol: str = "BTC/USDT",
+    symbol: str = "BTC/USDC",
     *,
     amount_step: str | None = "0.00001",
     min_amount: str | None = None,
-    min_cost_usdt: str | None = None,
+    min_cost_usdc: str | None = None,
     mode: PrecisionMode = PrecisionMode.TICK_SIZE,
 ) -> MarketSpec:
     """Market constraints; ``amount_step`` is read in ``mode`` (a step, or a digit count)."""
@@ -112,7 +112,7 @@ def market_spec(
         price_precision=Decimal("0.01"),
         amount_precision=None if amount_step is None else Decimal(amount_step),
         min_amount=None if min_amount is None else Decimal(min_amount),
-        min_cost_usdt=None if min_cost_usdt is None else Decimal(min_cost_usdt),
+        min_cost_usdc=None if min_cost_usdc is None else Decimal(min_cost_usdc),
     )
 
 
@@ -171,7 +171,7 @@ def make_book(
     asks: Sequence[tuple[str, str]],
     *,
     exchange: str = "binance",
-    symbol: str = "BTC/USDT",
+    symbol: str = "BTC/USDC",
     received_mono_ns: int = 0,
     received_utc_ns: int = 0,
     exchange_ts_ms: int | None = None,

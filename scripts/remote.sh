@@ -73,7 +73,8 @@ SSH_OPTS=(-o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=15)
 remote() { ssh "${SSH_OPTS[@]}" "$REMOTE_HOST" "cd ~/$REMOTE_DIR && $*"; }
 remote_tty() { ssh -t "${SSH_OPTS[@]}" "$REMOTE_HOST" "cd ~/$REMOTE_DIR && $*"; }
 # COMPOSE_PROFILES: https://docs.docker.com/compose/how-tos/environment-variables/envvars/
-compose() { remote "$REMOTE_SUDO env COMPOSE_PROFILES=$REMOTE_PROFILES docker compose $*"; }
+# ARB_SERVER: the engine monitors the exchanges tagged with this server (D29).
+compose() { remote "$REMOTE_SUDO env ARB_SERVER=$VPS COMPOSE_PROFILES=$REMOTE_PROFILES docker compose $*"; }
 revision() { git -C "$ROOT" describe --always --dirty 2>/dev/null || echo unknown; }
 info() { printf '\033[36m==> %s\033[0m\n' "$*"; }
 
@@ -117,9 +118,11 @@ done
 for u in "binance https://api.binance.com/api/v3/ping" \
          "okx https://www.okx.com/api/v5/public/time" \
          "bybit https://api.bybit.com/v5/market/time" \
-         "phemex https://api.phemex.com/public/time" \
          "mexc https://api.mexc.com/api/v3/ping" \
-         "kucoin https://api.kucoin.com/api/v1/timestamp"; do
+         "bitstamp https://www.bitstamp.net/api/v2/ticker/btcusdc/" \
+         "kraken https://api.kraken.com/0/public/Time" \
+         "coinbase https://api.coinbase.com/api/v3/brokerage/time" \
+         "whitebit https://whitebit.com/api/v4/public/time"; do
     set -- $u
     r=$(curl -s -o /dev/null -m 10 -w '%{http_code} %{time_connect}' "$2" || echo "000 -")
     [ "${r%% *}" = "200" ] && ok "$1 reachable (TCP connect ${r#* }s)" || ko "$1 unreachable ($r)"
@@ -172,8 +175,8 @@ cmd_deploy() {
     cmd_sync
     require_env
     info "Building and starting the stack (revision $(revision))"
-    remote "$REMOTE_SUDO env GIT_REVISION=$(revision) COMPOSE_PROFILES=$REMOTE_PROFILES \
-        docker compose up -d --build --remove-orphans"
+    remote "$REMOTE_SUDO env GIT_REVISION=$(revision) ARB_SERVER=$VPS \
+        COMPOSE_PROFILES=$REMOTE_PROFILES docker compose up -d --build --remove-orphans"
     compose ps
 }
 
@@ -203,7 +206,7 @@ cmd_test_live() {
     cmd_sync
     remote "$REMOTE_SUDO docker build --quiet --target test -t $TEST_IMAGE . >/dev/null"
     info "Running live exchange tests from the server"
-    remote "$REMOTE_SUDO docker run --rm $TEST_IMAGE uv run --frozen pytest -m live $*"
+    remote "$REMOTE_SUDO docker run --rm -e ARB_SERVER=$VPS $TEST_IMAGE uv run --frozen pytest -m live $*"
 }
 
 cmd_bench() {
@@ -284,7 +287,7 @@ cmd_netcut() {
 # One-off engine container (latest synced code) with the server's recordings directory.
 # Runs as the SSH user so that the files it writes stay readable and removable over SSH.
 replay_tool() {
-    remote "mkdir -p data/recordings && $REMOTE_SUDO docker compose run --rm --no-deps \
+    remote "mkdir -p data/recordings && $REMOTE_SUDO env ARB_SERVER=$VPS docker compose run --rm --no-deps \
         --user \$(id -u):\$(id -g) -v \$PWD/data/recordings:/app/data/recordings \
         engine python -m arbitrage.replay $*"
 }
@@ -305,7 +308,7 @@ cmd_record() {
     file="data/recordings/$name.jsonl.gz"
     log="data/recordings/$name.log"
     info "Starting the recorder on the server, detached from this terminal"
-    remote "mkdir -p data/recordings && $REMOTE_SUDO docker compose run --detach --rm --no-deps \
+    remote "mkdir -p data/recordings && $REMOTE_SUDO env ARB_SERVER=$VPS docker compose run --detach --rm --no-deps \
         --name $RECORDER-$name --user \$(id -u):\$(id -g) \
         -v \$PWD/data/recordings:/app/data/recordings engine \
         sh -c 'exec python -m arbitrage.replay record --output $file \"\$@\" >$log 2>&1' \

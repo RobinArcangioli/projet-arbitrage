@@ -1,5 +1,6 @@
 """Per-exchange settings for the ccxt-based connectors, with the official documentation
-each setting was checked against (all checked 2026-11-23).
+each setting was checked against (checked 2026-11-23, Bitstamp, Kraken, Coinbase and
+WhiteBIT on 2026-12-04, Bullish, Gate EU and Bybit EU on 2026-12-05).
 
 ccxt.pro handles the protocol of each exchange: connection URL, subscription messages,
 keep-alive pings, snapshot + delta reconstruction. What it does *not* do for some
@@ -16,8 +17,22 @@ from types import MappingProxyType
 from typing import Any
 
 from arbitrage.config import ExchangeId
-from arbitrage.connectors.fixes import KucoinSpotFixes, MexcSpotFixes
-from arbitrage.connectors.guards import GuardFactory, MexcDepthVersionGuard
+from arbitrage.connectors.fixes import (
+    WHITEBIT_DEPTH,
+    BitstampSpotFixes,
+    CoinbaseSpotFixes,
+    GateEuSpotFixes,
+    KrakenSpotFixes,
+    KucoinSpotFixes,
+    MexcSpotFixes,
+    WhiteBitSpotFixes,
+)
+from arbitrage.connectors.guards import (
+    CoinbaseSequenceGuard,
+    GuardFactory,
+    MexcDepthVersionGuard,
+    WhiteBitDepthGuard,
+)
 
 
 class GapRecovery(StrEnum):
@@ -41,6 +56,9 @@ class ExchangeProfile:
     ccxt_mixins: tuple[type, ...] = ()
     # Stream-continuity check that ccxt does not perform (connectors/guards.py).
     guard: GuardFactory | None = None
+    # The exchange documents that a book may briefly be crossed and corrects it with the
+    # next message: such a book is invalidated until then instead of restarting the session.
+    crossed_book_self_corrects: bool = False
     # Official API documentation used for this exchange.
     docs: tuple[str, ...] = field(default_factory=tuple)
 
@@ -268,7 +286,7 @@ MEXC = ExchangeProfile(
 #   * Limits: "no more than 20 connections per minute using the wss://api-pub.bitfinex.com/
 #     domain" (60 s block when exceeded); 25 channels per connection (another page says
 #     30; we use 3).
-#   * USDT is called UST on Bitfinex (tBTCUST, tETHUST, tSOLUST); see connectors/markets.py.
+#   * USDC is called UDC on Bitfinex (tBTCUDC); see connectors/markets.py.
 BITFINEX = ExchangeProfile(
     exchange=ExchangeId.BITFINEX,
     ccxt_id="bitfinex",
@@ -313,7 +331,7 @@ BITFINEX = ExchangeProfile(
 #     connection (we use 1 connection, 13 topics). Public REST pool: 2000/30s per IP; when
 #     exceeded, "HTTP code 429 with error code 429000". Load-balancing switches may close
 #     connections "at most once or twice per week".
-#   * Markets: spot symbols only (GET /api/v2/symbols, public), e.g. "BTC-USDT". Ticker
+#   * Markets: spot symbols only (GET /api/v2/symbols, public), e.g. "BTC-USDC". Ticker
 #     fees are not loaded: fees come from config/fees.yaml.
 KUCOIN = ExchangeProfile(
     exchange=ExchangeId.KUCOIN,
@@ -334,6 +352,255 @@ KUCOIN = ExchangeProfile(
     ),
 )
 
+# Bitstamp — public channels, no API key.
+# Sources (checked 2026-12-04):
+#   https://www.bitstamp.net/websocket/v2/
+# Facts relied upon:
+#   * URL wss://ws.bitstamp.net; subscription {"event": "bts:subscribe", "data":
+#     {"channel": "[channel_name]"}}, confirmed by "bts:subscription_succeeded".
+#   * Channel "order_book_[market]" (e.g. order_book_btcusdc): update trigger "Every order
+#     book change", "Top 100 levels", "stateless (each message is a full snapshot)";
+#     fields bids, asks, timestamp, microtimestamp. Handled by fixes.BitstampSpotFixes
+#     (ccxt 4.5.93 only implements diff_order_book). No sequence is needed: every message
+#     replaces the whole book.
+#   * "Note on crossed order book: Due to the nature of the broadcast model, a snapshot may
+#     occasionally show the best bid ≥ best ask. This reflects an in-flight state that will
+#     self-correct within the next message. Do not treat this as an arbitrage opportunity."
+#     Such a book is invalidated until the next message (``crossed_book_self_corrects``).
+#   * "bts:request_reconnect": "you will have a few seconds to reconnect before the
+#     connection is closed" (fixes.BitstampSpotFixes restarts the session at once).
+#     "Maximum connection age is 90 days". Heartbeat {"event": "bts:heartbeat"} is
+#     optional ("If you wish to determine that websocket server is responsive"); the
+#     connector's silence timeouts cover it.
+#   * Limits: "A single WebSocket connection supports up to 1024 channel subscriptions"
+#     (we use 4); client messages "under 512 bytes".
+#   * USDC markets among the 13 assets: BTC, ETH, SOL, XRP (load_markets, 2026-12-04).
+BITSTAMP = ExchangeProfile(
+    exchange=ExchangeId.BITSTAMP,
+    ccxt_id="bitstamp",
+    ccxt_options=MappingProxyType({}),
+    watch_limit=None,
+    ccxt_mixins=(BitstampSpotFixes,),
+    crossed_book_self_corrects=True,
+    docs=("https://www.bitstamp.net/websocket/v2/",),
+)
+
+# Kraken Spot — WebSocket v2, public channel, no API key.
+# Sources (checked 2026-12-04):
+#   https://docs.kraken.com/exchange/api-reference/spot-websocket-v2/book
+#   https://docs.kraken.com/exchange/guides/websockets/book-checksum-v2
+#   https://docs.kraken.com/api-reference/market-data/get-tradable-asset-pairs
+# Facts relied upon:
+#   * URL wss://ws.kraken.com/v2; {"method": "subscribe", "params": {"channel": "book",
+#     "symbol": ["BTC/USDC"], "depth": 25}}; depth is one of 10, 25, 100, 500, 1000 (25
+#     is the smallest that covers the 20 levels used by the engine).
+#   * Messages type "snapshot" then "update"; levels {"price", "qty"}, "qty": 0 removes a
+#     level; both carry ``timestamp`` (RFC 3339) and ``checksum`` (CRC32 of the top 10
+#     levels). "After each update, truncate your book to the subscribed depth -- you will
+#     not receive "qty": 0 for levels that fall out of scope." No sequence number.
+#   * fixes.KrakenSpotFixes dates snapshots, truncates, and verifies every checksum
+#     (ccxt disables it); prices and quantities are written with the pair's
+#     ``pair_decimals`` and ``lot_decimals`` (AssetPairs) for the checksum.
+#   * Heartbeat: ccxt sends {"method": "ping"} every 6 s (``keepAlive``).
+#   * USDC markets among the 13 assets: BTC, ETH, SOL, XRP, BNB, LINK, ADA, AVAX
+#     (load_markets, 2026-12-04).
+KRAKEN = ExchangeProfile(
+    exchange=ExchangeId.KRAKEN,
+    ccxt_id="kraken",
+    ccxt_options=MappingProxyType({}),
+    watch_limit=25,
+    ccxt_mixins=(KrakenSpotFixes,),
+    docs=(
+        "https://docs.kraken.com/exchange/api-reference/spot-websocket-v2/book",
+        "https://docs.kraken.com/exchange/guides/websockets/book-checksum-v2",
+    ),
+)
+
+# Coinbase Advanced Trade — public channels, no JWT.
+# Sources (checked 2026-12-04):
+#   https://docs.cdp.coinbase.com/api-reference/advanced-trade-api/websocket/level2
+#   https://docs.cdp.coinbase.com/api-reference/advanced-trade-api/websocket/heartbeats
+#   https://docs.cdp.coinbase.com/coinbase-app/advanced-trade-apis/websocket/websocket-overview
+#   https://docs.cdp.coinbase.com/coinbase-app/advanced-trade-apis/websocket/websocket-endpoints
+#   https://docs.cdp.coinbase.com/coinbase-app/advanced-trade-apis/websocket/websocket-rate-limits
+# Facts relied upon:
+#   * URL wss://advanced-trade-ws.coinbase.com; "A JWT is not required"; a subscribe
+#     must arrive within 5 seconds, one message per channel.
+#   * Channel level2 (messages "l2_data"): "Guarantees delivery of all updates"; a
+#     snapshot then updates; ``new_quantity`` "is the updated size at a price level (not
+#     a delta); a value of "0" means the level can be removed". Full depth: the book is
+#     not truncated.
+#   * ``sequence_num``: "Per-connection message sequence number; use it to detect dropped
+#     or out-of-order messages" (guards.CoinbaseSequenceGuard).
+#   * Times: message ``timestamp`` = send time, update ``event_time`` = trading engine
+#     time (fixes.CoinbaseSpotFixes dates updates by the latter).
+#   * "Most channels close within 60-90 seconds when no updates arrive. Subscribe to
+#     heartbeats to keep the connection open" (one per second).
+#   * "-USDC product IDs other than USDT-USDC and EURC-USDC return the same data as the
+#     matching -USD product": the USDC books are the USD books.
+#   * "WebSocket connections and unauthenticated messages are each limited to 8 per second
+#     per IP": one connection, subscriptions paced at 4 a second.
+#   * USDC markets among the 13 assets: all but TRX (load_markets, 2026-12-04).
+COINBASE = ExchangeProfile(
+    exchange=ExchangeId.COINBASE,
+    ccxt_id="coinbase",
+    ccxt_options=MappingProxyType({}),
+    watch_limit=None,
+    ccxt_mixins=(CoinbaseSpotFixes,),
+    guard=CoinbaseSequenceGuard,
+    docs=(
+        "https://docs.cdp.coinbase.com/api-reference/advanced-trade-api/websocket/level2",
+        "https://docs.cdp.coinbase.com/coinbase-app/advanced-trade-apis/websocket/websocket-endpoints",
+        "https://docs.cdp.coinbase.com/coinbase-app/advanced-trade-apis/websocket/websocket-rate-limits",
+    ),
+)
+
+# WhiteBIT — public WebSocket, no API key.
+# Sources (checked 2026-12-04):
+#   https://docs.whitebit.com/websocket/market-streams/depth
+#   https://docs.whitebit.com/websocket/overview
+# Facts relied upon:
+#   * URL wss://wss.whitebit.com/ws (wss://api.whitebit.com/ws, still used by ccxt 4.5.93,
+#     is deprecated: fixes.WhiteBitSpotFixes). {"id": 1, "method": "depth_subscribe",
+#     "params": [market, limit, "0", true]}: no price interval, and ``true`` keeps the
+#     other markets' subscriptions ("Repeating a subscription cancels the previous one
+#     for the same data type" otherwise).
+#   * "depth_update": a full snapshot first (params[0] true), then changed levels every
+#     100 ms; a full snapshot as keepalive after 10 s without update; "Truncate to the
+#     configured limit after each update" (fixes.WhiteBitSpotFixes);
+#     update_id/past_update_id continuity (guards.WhiteBitDepthGuard).
+#   * "The server closes the connection after 60 seconds of inactivity. Send a ping
+#     message every 50 seconds": ccxt sends {"id": 0, "method": "ping", "params": []}
+#     every 30 s.
+#   * USDC markets among the 13 assets: all 13 (load_markets, 2026-12-04).
+WHITEBIT = ExchangeProfile(
+    exchange=ExchangeId.WHITEBIT,
+    ccxt_id="whitebit",
+    ccxt_options=MappingProxyType({}),
+    watch_limit=WHITEBIT_DEPTH,
+    ccxt_mixins=(WhiteBitSpotFixes,),
+    guard=WhiteBitDepthGuard,
+    docs=(
+        "https://docs.whitebit.com/websocket/market-streams/depth",
+        "https://docs.whitebit.com/websocket/overview",
+    ),
+)
+
+# Bullish (Bullish Europe GmbH, authorised by BaFin under MiCA) — public WebSocket, no key.
+# Sources (checked 2026-12-05):
+#   https://docs.exchange.bullish.com/websocket/public/market-data/orderbook
+#   https://docs.exchange.bullish.com/websocket/protocol/messages
+#   https://docs.exchange.bullish.com/websocket/protocol/keepalive
+#   https://docs.exchange.bullish.com/websocket/protocol/rate-limit
+#   https://www.bullish.com/eu/individuals ("BEU taps into Bullish exchange's order book")
+# Facts relied upon:
+#   * URL wss://api.exchange.bullish.com/trading-api/v1/market-data/orderbook (ccxt
+#     pro/bullish.py); "Multiple subscriptions could be opened within the same websocket":
+#     one connection for every symbol. Subscription {"jsonrpc": "2.0", "type": "command",
+#     "method": "subscribe", "params": {"topic": "l2Orderbook", "symbol": "BTCUSDC"},
+#     "id": ...}.
+#   * L2 messages (dataType "V1TALevel2", type "snapshot"): ``bids`` / ``asks`` are flat
+#     arrays where "even indices denote price, odd indices denote absolute quantities";
+#     every message is a whole book (ccxt resets the book on each one), so no gap is
+#     possible. ``timestamp``: "the epoch millisecond time the datum was created by the
+#     exchange" (the book time used by ccxt); ``sequenceNumberRange`` "lower bound, upper
+#     bound of sequence numbers" (contiguous from one message to the next on 2026-12-05).
+#   * "An idle WebSocket closes automatically after 5 minutes": ccxt sends the documented
+#     {"method": "keepalivePing"} every 99 s. Limit: "Unauthenticated WebSockets, maximum
+#     of 100 open connections per IP address" (we use 1).
+#   * USDC markets among the 13 assets: BTC, ETH, SOL, XRP, TRX, LINK, SUI, NEAR, AVAX,
+#     and ADA marked inactive (load_markets, 2026-12-05). LINK/USDC and NEAR/USDC had an
+#     empty book whose last change was 37 h and 80 h old. The three are skipped in
+#     config.yaml (D31): a book without any update would restart the session every
+#     connectors.book_silence_timeout_s, and an inactive market is reported unusable.
+BULLISH = ExchangeProfile(
+    exchange=ExchangeId.BULLISH,
+    ccxt_id="bullish",
+    ccxt_options=MappingProxyType({}),
+    watch_limit=None,
+    docs=(
+        "https://docs.exchange.bullish.com/websocket/public/market-data/orderbook",
+        "https://docs.exchange.bullish.com/websocket/protocol/keepalive",
+        "https://docs.exchange.bullish.com/websocket/protocol/rate-limit",
+    ),
+)
+
+# Gate EU (Gate Technology Ltd, authorised by the MFSA under MiCA) — public WebSocket.
+# Its order books are not those of gate.com (different update ids and prices, 2026-12-05).
+# Sources (checked 2026-12-05):
+#   https://www.gate.com/en-eu/docs/developers/apiv4/ws/en/
+#   https://www.gate.com/en-eu/docs/developers/apiv4/
+# Facts relied upon:
+#   * URLs: WebSocket wss://api.gateeu.com/ws/v4/ ("Base URLs"), REST
+#     https://api.gateeu.com/api/v4: ccxt's ``gateeu`` class (spot markets only).
+#   * Channel ``spot.order_book`` (fixes.GateEuSpotFixes): a whole top-20 book per message,
+#     ``t`` in ms, ``lastUpdateId``; no REST snapshot and no gap possible.
+#   * Requests carry ``time`` in seconds: "Gap between request time and server time must
+#     not exceed 60 seconds". "The server uses the protocol layer ping/pong message to
+#     check if client is still connected": aiohttp answers its pings, and ccxt sends a
+#     protocol ping every 30 s (``keepAlive``); ``spot.ping`` is optional.
+#   * USDC markets among the 13 assets: all 13, ``trade_status`` tradable (GET
+#     /spot/currency_pairs, 2026-12-05).
+GATEEU = ExchangeProfile(
+    exchange=ExchangeId.GATEEU,
+    ccxt_id="gateeu",
+    ccxt_options=MappingProxyType({}),
+    watch_limit=None,
+    ccxt_mixins=(GateEuSpotFixes,),
+    docs=(
+        "https://www.gate.com/en-eu/docs/developers/apiv4/ws/en/",
+        "https://www.gate.com/en-eu/docs/developers/apiv4/",
+    ),
+)
+
+# Bybit EU (Bybit EU GmbH, authorised by the FMA under MiCA) — public WebSocket, no key.
+# Same API v5 as Bybit (see BYBIT above for the stream facts), on the EU hosts.
+# Sources (checked 2026-12-05):
+#   https://bybit-exchange.github.io/docs/v5/guide ("EEA users: use https://api.bybit.eu
+#     for mainnet (EU site API only support "Connect to Third-Party Applications" feature
+#     for API broker user)": a restriction on API keys, not on public market data)
+#   https://bybit-exchange.github.io/docs/v5/ws/connect
+#   https://bybit-exchange.github.io/docs/v5/websocket/public/orderbook
+# Facts relied upon:
+#   * ccxt's ``bybiteu`` class: REST https://api.bybit.eu, WebSocket
+#     wss://stream.bybit.eu/v5/public/spot, spot markets only. The WebSocket page lists
+#     no EU host among its "Regional mainnet hostnames"; stream.bybit.eu served every
+#     book from Strasbourg on 2026-12-05 (12 books for 2 minutes, lag p50 116 ms).
+#   * Its order books are not those of bybit.com: other prices at the same time, and far
+#     more depth (BTC/USDC: about 1.9 million USDC in the 20 best asks, against about
+#     20,000 on bybit.com, 2026-12-05).
+#   * USDC markets among the 13 assets: all but TAO (load_markets, 2026-12-05), all
+#     active, updated at least every 6 s during 2 minutes.
+BYBITEU = ExchangeProfile(
+    exchange=ExchangeId.BYBITEU,
+    ccxt_id="bybiteu",
+    ccxt_options=MappingProxyType({}),
+    watch_limit=50,
+    docs=(
+        "https://bybit-exchange.github.io/docs/v5/guide",
+        "https://bybit-exchange.github.io/docs/v5/ws/connect",
+        "https://bybit-exchange.github.io/docs/v5/websocket/public/orderbook",
+    ),
+)
+
 PROFILES: Mapping[ExchangeId, ExchangeProfile] = MappingProxyType(
-    {p.exchange: p for p in (BINANCE, OKX, BYBIT, PHEMEX, MEXC, BITFINEX, KUCOIN)}
+    {
+        p.exchange: p
+        for p in (
+            BINANCE,
+            OKX,
+            BYBIT,
+            PHEMEX,
+            MEXC,
+            BITFINEX,
+            KUCOIN,
+            BITSTAMP,
+            KRAKEN,
+            COINBASE,
+            WHITEBIT,
+            BULLISH,
+            GATEEU,
+            BYBITEU,
+        )
+    }
 )

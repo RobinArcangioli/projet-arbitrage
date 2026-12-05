@@ -1,6 +1,6 @@
 """Results of the detection engine, consumed by alerts and storage (milestone 4).
 
-Every price, amount and money value is a ``Decimal``; money is in USDT (docs/DECISIONS.md
+Every price, amount and money value is a ``Decimal``; money is in USDC (docs/DECISIONS.md
 D1). Rates are fractions (0.001 = 0.1 %), spreads are in basis points (1 bps = 0.01 %).
 """
 
@@ -18,25 +18,25 @@ class Fill:
     """``amount`` of the base asset taken from one book side, best level first."""
 
     amount: Decimal
-    notional_usdt: Decimal  # sum of price x amount over the levels used
+    notional_usdc: Decimal  # sum of price x amount over the levels used
     levels: int  # number of levels touched
 
     @property
     def vwap(self) -> Decimal:
-        return self.notional_usdt / self.amount
+        return self.notional_usdc / self.amount
 
 
 @dataclass(frozen=True, slots=True)
 class TradeEconomics:
     """Buy ``amount`` on one exchange and sell it on another, both as taker orders.
 
-    Specification section 3.2, with USDT on both legs (no conversion, D1)::
+    Specification section 3.2, with USDC on both legs (no conversion, D1)::
 
-        buy_cost_usdt      = buy VWAP x amount x (1 + buy fee)
-        sell_proceeds_usdt = sell VWAP x amount x (1 - sell fee)
-        rebalancing_usdt   = buy_cost_usdt x rebalancing_cost_bps / 10 000
-        net_profit_usdt    = sell_proceeds_usdt - buy_cost_usdt - rebalancing_usdt
-        net_bps            = net_profit_usdt / buy_cost_usdt x 10 000
+        buy_cost_usdc      = buy VWAP x amount x (1 + buy fee)
+        sell_proceeds_usdc = sell VWAP x amount x (1 - sell fee)
+        rebalancing_usdc   = buy_cost_usdc x rebalancing_cost_bps / 10 000
+        net_profit_usdc    = sell_proceeds_usdc - buy_cost_usdc - rebalancing_usdc
+        net_bps            = net_profit_usdc / buy_cost_usdc x 10 000
     """
 
     amount: Decimal
@@ -44,16 +44,16 @@ class TradeEconomics:
     sell: Fill
     buy_fee_rate: Decimal
     sell_fee_rate: Decimal
-    buy_fee_usdt: Decimal
-    sell_fee_usdt: Decimal
-    buy_cost_usdt: Decimal
-    sell_proceeds_usdt: Decimal
-    rebalancing_usdt: Decimal
-    net_profit_usdt: Decimal
+    buy_fee_usdc: Decimal
+    sell_fee_usdc: Decimal
+    buy_cost_usdc: Decimal
+    sell_proceeds_usdc: Decimal
+    rebalancing_usdc: Decimal
+    net_profit_usdc: Decimal
     net_bps: Decimal
     # Before fees: (sell VWAP - buy VWAP) / buy VWAP x 10 000.
     gross_bps: Decimal
-    # Fees of both legs and rebalancing, in bps of buy_cost_usdt (like net_bps).
+    # Fees of both legs and rebalancing, in bps of buy_cost_usdc (like net_bps).
     fees_bps: Decimal
     rebalancing_bps: Decimal
 
@@ -62,7 +62,7 @@ class SizeLimit(StrEnum):
     """What stopped the search for the maximum profitable size."""
 
     PROFITABILITY = "profitability"  # the next unit would no longer be profitable
-    MAX_TRADE_SIZE = "max_trade_size"  # detection.max_trade_size_usdt reached
+    MAX_TRADE_SIZE = "max_trade_size"  # detection.max_trade_size_usdc reached
     BOOK_DEPTH = "book_depth"  # every level kept in the books was used
 
 
@@ -95,7 +95,7 @@ class PairEvaluation:
     symbol: str
     buy_exchange: str
     sell_exchange: str
-    reference: TradeEconomics  # at detection.reference_trade_size_usdt
+    reference: TradeEconomics  # at detection.reference_trade_size_usdc
     max_size: MaxProfitableSize | None  # None: not even the best levels are profitable
     buy_book_age_ms: float
     sell_book_age_ms: float
@@ -107,15 +107,15 @@ class PairEvaluation:
         return self.reference.net_bps
 
     @property
-    def net_profit_usdt(self) -> Decimal:
-        return self.reference.net_profit_usdt
+    def net_profit_usdc(self) -> Decimal:
+        return self.reference.net_profit_usdc
 
 
 @dataclass(frozen=True, slots=True)
 class OpportunityKey:
     """Specification section 3.5: one opportunity per (asset, buy exchange, sell exchange)."""
 
-    symbol: str  # identical on both legs, e.g. "BTC/USDT" (D1)
+    symbol: str  # identical on both legs, e.g. "BTC/USDC" (D1)
     buy_exchange: str
     sell_exchange: str
 
@@ -133,8 +133,8 @@ class OpportunityOpened:
 
     key: OpportunityKey
     threshold_bps: Decimal  # detection.min_net_profit_bps when it started
-    min_net_profit_usdt: Decimal
-    reference_size_usdt: Decimal
+    min_net_profit_usdc: Decimal
+    reference_size_usdc: Decimal
     started_utc_ns: int
     opened_utc_ns: int
     evaluation: PairEvaluation  # latest evaluation above the threshold
@@ -151,8 +151,8 @@ class OpportunityClosed:
 
     key: OpportunityKey
     threshold_bps: Decimal  # lower bound of the range (threshold in force at the start)
-    min_net_profit_usdt: Decimal
-    reference_size_usdt: Decimal
+    min_net_profit_usdc: Decimal
+    reference_size_usdc: Decimal
     started_utc_ns: int
     ended_utc_ns: int
     duration_ms: float

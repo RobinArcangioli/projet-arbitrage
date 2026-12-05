@@ -29,7 +29,7 @@ class OrderBook:
     """
 
     exchange: str
-    symbol: str  # unified symbol, e.g. "BTC/USDT"
+    symbol: str  # unified symbol, e.g. "BTC/USDC"
     bids: tuple[BookLevel, ...]
     asks: tuple[BookLevel, ...]
     received_mono_ns: int  # local monotonic receive time
@@ -83,18 +83,18 @@ class PrecisionMode(StrEnum):
 class MarketSpec:
     """Trading constraints of one market, discovered over REST at connection time.
 
-    Amounts are in units of the base asset; costs are in USDT (the quote currency).
+    Amounts are in units of the base asset; costs are in USDC (the quote currency).
     ``None`` means the exchange does not publish that constraint.
     """
 
     exchange: str
-    symbol: str  # unified symbol, e.g. "BTC/USDT"
-    market_id: str  # exchange-native id, e.g. "BTCUSDT", "BTC-USDT", "tBTCUST"
+    symbol: str  # unified symbol, e.g. "BTC/USDC"
+    market_id: str  # exchange-native id, e.g. "BTCUSDC", "BTC-USDC", "tBTCUST"
     precision_mode: PrecisionMode  # how price_precision is expressed
     price_precision: Decimal | None
     amount_precision: Decimal | None
     min_amount: Decimal | None
-    min_cost_usdt: Decimal | None
+    min_cost_usdc: Decimal | None
     # How amount_precision is expressed, when it differs from precision_mode (Bitfinex).
     amount_precision_mode: PrecisionMode | None = None
 

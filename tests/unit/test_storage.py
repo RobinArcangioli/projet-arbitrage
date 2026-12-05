@@ -75,7 +75,7 @@ class Pipeline:
 
 def check_alerts(api: FakeTelegram) -> None:
     opened, closed = api.sent
-    assert opened.startswith("🟢 ARB OPEN BTC | net +0.78% | +38.95 USDT on 5,000 USDT")
+    assert opened.startswith("🟢 ARB OPEN BTC | net +0.78% | +38.95 USDC on 5,000 USDC")
     assert closed.splitlines() == [
         "⚪ ARB CLOSED BTC | Binance → OKX",
         "Range: [0.10% : 1.28%] (threshold : max observed, net of fees)",
@@ -93,7 +93,7 @@ async def test_one_opportunity_gives_two_messages_and_one_row() -> None:
         "connector_events": 0,
         "spread_samples": 0,
     }
-    # 63.924 USDT net at the peak (sell at 101.5) on 5005 USDT spent.
+    # 63.924 USDC net at the peak (sell at 101.5) on 5005 USDC spent.
     assert closed.max_net_bps == D("63.924") / D(5005) * 10_000
 
 
@@ -102,7 +102,7 @@ def test_opportunity_row_is_the_range_the_duration_and_the_peak() -> None:
     row = dict(zip(OPPORTUNITY_COLUMNS, opportunity_row(closed), strict=True))
     assert row == {
         "asset": "BTC",
-        "symbol": "BTC/USDT",
+        "symbol": "BTC/USDC",
         "buy_exchange": "binance",
         "sell_exchange": "okx",
         "threshold_bps": D(10),
@@ -111,13 +111,13 @@ def test_opportunity_row_is_the_range_the_duration_and_the_peak() -> None:
         "ended_at": T0 + timedelta(milliseconds=500),
         "duration_ms": D("500.000"),
         "close_reason": "below_threshold",
-        "min_net_profit_usdt": D(5),
-        "reference_size_usdt": D(5000),
+        "min_net_profit_usdc": D(5),
+        "reference_size_usdc": D(5000),
         "max_at": T0 + timedelta(milliseconds=400),
         "gross_bps_at_max": closed.peak.reference.gross_bps,
         "fees_bps_at_max": closed.peak.reference.fees_bps,
         "rebalancing_bps_at_max": D(2),
-        "net_profit_usdt_at_max": D("63.924"),
+        "net_profit_usdc_at_max": D("63.924"),
         "amount_at_max": D(50),
         "buy_vwap_at_max": D(100),
         "sell_vwap_at_max": D("101.5"),
@@ -126,7 +126,7 @@ def test_opportunity_row_is_the_range_the_duration_and_the_peak() -> None:
         "buy_book_age_ms_at_max": D("400.000"),
         "sell_book_age_ms_at_max": D("0.000"),
         "max_profitable_size": D(500),
-        "max_profit_usdt": closed.peak.max_size.economics.net_profit_usdt
+        "max_profit_usdc": closed.peak.max_size.economics.net_profit_usdc
         if closed.peak.max_size is not None
         else None,
         "max_size_limited_by": "max_trade_size",
@@ -138,14 +138,14 @@ def test_connector_event_row() -> None:
         kind=ConnectorEventKind.DISCONNECTED,
         exchange="okx",
         at_utc_ns=T0_UTC_NS + 1_500,
-        symbol="BTC/USDT",
+        symbol="BTC/USDC",
         reason=InvalidationReason.DISCONNECTED,
         detail="NetworkError: connection reset",
     )
     assert dict(zip(CONNECTOR_EVENT_COLUMNS, connector_event_row(event), strict=True)) == {
         "occurred_at": T0 + timedelta(microseconds=1),
         "exchange": "okx",
-        "symbol": "BTC/USDT",
+        "symbol": "BTC/USDC",
         "kind": "disconnected",
         "reason": "disconnected",
         "detail": "NetworkError: connection reset",
@@ -234,10 +234,10 @@ def test_sampler_leaves_out_pairs_of_a_market_not_listed() -> None:
     env = Env(exchanges=("binance", "okx", "bybit"))
     sampler = SpreadSampler(env.engine, writer, env.clock, D(1))
     assert sampler.sample(T0_UTC_NS) == 6
-    env.store.invalidate("bybit", "BTC/USDT", InvalidationReason.NOT_LISTED)
+    env.store.invalidate("bybit", "BTC/USDC", InvalidationReason.NOT_LISTED)
     assert [key for key, _ in env.engine.net_spreads()] == [KEY, REVERSE]
     assert sampler.sample(T0_UTC_NS + 1_000 * MS) == 2
-    env.store.invalidate("bybit", "BTC/USDT", InvalidationReason.DISCONNECTED)
+    env.store.invalidate("bybit", "BTC/USDC", InvalidationReason.DISCONNECTED)
     assert sampler.sample(T0_UTC_NS + 2_000 * MS) == 6  # listed, merely unusable: NULLs
 
 

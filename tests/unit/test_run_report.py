@@ -72,9 +72,9 @@ def test_a_restart_time_resets_a_series_already_past_its_old_value() -> None:
 
 def test_group_sums_per_label_combination() -> None:
     values: dict[rr.Labels, float] = {
-        (("exchange", "okx"), ("symbol", "BTC/USDT")): 2.0,
-        (("exchange", "okx"), ("symbol", "ETH/USDT")): 3.0,
-        (("exchange", "mexc"), ("symbol", "BTC/USDT")): 1.0,
+        (("exchange", "okx"), ("symbol", "BTC/USDC")): 2.0,
+        (("exchange", "okx"), ("symbol", "ETH/USDC")): 3.0,
+        (("exchange", "mexc"), ("symbol", "BTC/USDC")): 1.0,
     }
     assert rr.group(values, "exchange") == {("okx",): 5.0, ("mexc",): 1.0}
     assert rr.labels_key({"__name__": "x", "job": "engine", "exchange": "okx"}) == (

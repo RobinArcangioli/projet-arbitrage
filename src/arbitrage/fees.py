@@ -48,7 +48,7 @@ class ExchangeFees(FeeRates):
 
     @field_validator("markets")
     @classmethod
-    def _usdt_symbols(cls, value: dict[str, FeeRates]) -> dict[str, FeeRates]:
+    def _usdc_symbols(cls, value: dict[str, FeeRates]) -> dict[str, FeeRates]:
         for symbol in value:
             base, _, quote = symbol.partition("/")
             if not base or quote != REFERENCE_CURRENCY:

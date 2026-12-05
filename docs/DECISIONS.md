@@ -5,6 +5,8 @@ this file and the specification disagree, this file wins for the points listed h
 
 ## D1 — USDT is the single reference currency (2026-11-23)
 
+*Since 2026-12-04 the reference currency is USDC (D28); the rules below stay, with USDC.*
+
 *Overrides specification §3.2 (conversion rate), §4.2–4.3 (quote families), §6.6
 (`cross_quote` column) and the `quotes` / `quote_families` / `cross_family_comparison`
 configuration keys of §7.*
@@ -32,7 +34,9 @@ connectors exist (milestone 2). Bitstamp does not list `SOL/USDT` (checked 2026-
 and was removed. Bitfinex lists all three USDT pairs.
 
 Bitfinex is excluded since 2026-11-26 (D19) and KuCoin was added the same day (D20):
-six exchanges are monitored.
+six exchanges are monitored. Since 2026-12-04 (D29) Bitstamp is back, Kraken, Coinbase
+and WhiteBIT are added, Phemex and KuCoin are suspended, and each exchange is tagged with
+the server that monitors it.
 
 ## D3 — Prices arrive from ccxt as floats, converted once to `Decimal`
 
@@ -835,3 +839,257 @@ specification §1 (phasing) and §10; the specification was updated to match. Fu
   is expected to be negative at this size.
 - **Activation.** Only the project owner switches on real orders and transfers. No trade
   on MEXC after 2026-12-29.
+
+## D28 — USDC is the single reference currency (2026-12-04)
+
+*Decision of the project owner. Replaces the currency of D1; the other rules of D1 stay.*
+
+- **USDC everywhere, USDT nowhere.** Only identical `<ASSET>/USDC` pairs are compared, and
+  every amount is in USDC (trade sizes, thresholds, profit). Settings and columns carry the
+  `_usdc` suffix (`reference_trade_size_usdc`, `min_net_profit_usdc`, ...), and
+  `reference_currency: USDC` is the only accepted value. EUR markets are never used.
+- **A missing USDC market removes the link.** When an exchange does not list
+  `<ASSET>/USDC`, that market is not monitored there, its pairs are not sampled and no
+  arbitrage of that asset involves that exchange (the `not_listed` rule of D21). For
+  example Kraken does not list `ARB/USDC`.
+- **USDC and USDT books are never compared.** On 2026-12-04 USDC/USDT traded about
+  1.0009: comparing the two quotes would show gaps that are only that rate.
+- **History.** Migration `0002_usdc_reference.sql` renames the four amount columns of
+  `opportunities` (`min_net_profit_usdc`, `reference_size_usdc`,
+  `net_profit_usdc_at_max`, `max_profit_usdc`). Rows written before it hold USDT amounts;
+  their `symbol` (`BTC/USDT`) names the currency, as the table comment says.
+- **Fees** are the rates of the USDC pairs (`config/fees.yaml`, all checked
+  2026-12-04). Binance has a "USDC Promo" taker rate of 0.095 % on the 13 pairs; MEXC
+  charges nothing on them (exchangeInfo, to verify on the account).
+- **Coinbase.** Its documentation states that "-USDC product IDs ... return the same data
+  as the matching -USD product": the USDC books of Coinbase are its USD books.
+- **Replay fixture.** `tests/fixtures/recording_7x3_20s.jsonl.gz`: 20 s of the seven
+  Strasbourg exchanges, BTC, ETH and SOL in USDC, recorded on 2026-12-04. Its known
+  scenario buys on Binance and sells on MEXC: OKX's 20 best `BTC/USDC` asks held less
+  than the 5,000 USDC reference size half of the time, so a pair with OKX does not stay
+  evaluable. USDC books are thinner than USDT books on some exchanges.
+- **Not changed here.** The phase 2 roadmap (D27, [PHASE2_ROADMAP.md](PHASE2_ROADMAP.md))
+  still names `TAO/USDT` and KuCoin; the project owner updates it.
+
+## D29 — Exchanges tagged by server; Bitstamp, Kraken, Coinbase and WhiteBIT (2026-12-04)
+
+*Decision of the project owner. Changes D2, D20, D25 and D26. Since 2026-12-05 (D30),
+Kraken, Coinbase and WhiteBIT are excluded and Binance and MEXC are tagged Singapore:
+Strasbourg monitors OKX and Bitstamp.*
+
+- **Server tags.** The configuration lists the servers (`servers:` name → label) and tags
+  each exchange with one (`server:`). A process monitors the exchanges tagged with its
+  server: `ARB_SERVER`, which `scripts/remote.sh` sets to the `VPS` name for the engine,
+  the tests and the tools. Without `ARB_SERVER` (local tests, replays) every enabled
+  exchange is used. An enabled exchange needs a tag, and a tag must name a listed server.
+- **Strasbourg (`ovh`):** Binance, OKX, MEXC, Bitstamp, Kraken, Coinbase and WhiteBIT.
+  **Singapore (`sg`):** Bybit. **Suspended:** Phemex and KuCoin (`enabled: false`, too
+  little interest; their connectors stay and are tested). **Not added:** Bitvavo.
+  **Bitstamp returns:** D2 removed it for its missing `SOL/USDT`; it lists `SOL/USDC`.
+- **Telegram.** Each server alerts on its own exchanges, its label at the head of every
+  message (`[Strasbourg] ...`). The tags make the perimeters disjoint, so no alert is sent
+  twice.
+- **Sampling** covers the active links only: the exchanges of the server and the markets
+  they list (D21). Strasbourg: 76 books, 380 ordered pairs, about 1.7 GB a day, at most
+  about 5.1 GB with the 2-day retention (D24).
+- **Singapore not redeployed.** It still runs the revision of D26 (six exchanges, USDT)
+  until the owner decides. Every `vps-*` command for Strasbourg needs `VPS=ovh`.
+- **New connectors** (facts and sources in `connectors/exchanges.py`, `fixes.py`,
+  `guards.py`):
+  - *Bitstamp:* the `order_book_<market>` channel, one full book of 100 levels per
+    message (ccxt only implements the diff channel). Bitstamp documents crossed books that
+    "self-correct within the next message": such a book is invalidated until the next
+    message instead of restarting the session (`crossed_book_self_corrects`; more than
+    `max_resyncs_per_minute` of them still restart it).
+  - *Kraken:* WebSocket v2, depth 25, books truncated to it; snapshots dated; the CRC32
+    checksum verified on every message (ccxt disables it: its floats lose the zeros the
+    checksum needs, restored from the pair's decimals). No mismatch in 18,000 updates
+    before deployment.
+  - *Coinbase:* level2 at full depth; updates dated by their engine `event_time`, not the
+    send time; `heartbeats` subscribed so that quiet books stay usable; subscriptions
+    paced at 4 a second (limit 8 a second per IP); `sequence_num` continuity checked.
+  - *WhiteBIT:* the current endpoint `wss://wss.whitebit.com/ws` (ccxt's is deprecated
+    and refused from 2027-03-01); books truncated to the 100 subscribed levels;
+    `update_id` / `past_update_id` continuity checked.
+- **Fees** (taker, lowest tier, `config/fees.yaml`): Bitstamp 0.40 %, Kraken 0.80 %,
+  Coinbase 0.50 %, WhiteBIT 0.10 %. WhiteBIT's fee page also states that new
+  registrations of EU and EEA residents are suspended (MiCA) until WhiteBIT EU opens.
+- **Replays of Coinbase.** Its events carry the `-USD` product id; a recording only holds
+  the watched `-USDC` markets. The product id is resolved with the `-` delimiter, which
+  gives the same `BTC/USD` symbol as the live markets, so that ccxt's
+  `try_resolve_usdc` serves the USDC book in both.
+- **CPU.** The engine runs on one core. With the seven Strasbourg exchanges it used 90 to
+  95 % of it on the Strasbourg server (2 vCPUs, shared with another project). Measured on
+  the server, each connector alone: Kraken 29 % of a core (about 750 messages a second),
+  Coinbase 21 % (full-depth books), MEXC 9 %, Binance 8 %, OKX 6 %, WhiteBIT 5 %, Bitstamp
+  3 %. Two costs of the new connectors were cut without changing their results: the
+  Kraken checksum formats the numbers without `Decimal` when `repr` already has the
+  digits (identical on 900,000 random values), and Coinbase parses each distinct
+  `event_time` of a message once. The new metric `arb_event_loop_delay_seconds` measures
+  how late the event loop wakes a 250 ms timer: the wait of a received frame while the
+  engine is busy, which is part of the measured exchange latency. `run-report` shows it.
+- **Live run** (Strasbourg, 2026-12-04 18:30 → 2026-12-05 09:52 UTC, 15 h 22 min, no
+  engine restart; `make vps-run-report VPS=ovh START=2026-12-04T18:30:00Z
+  END=2026-12-05T09:52:39Z`):
+
+  | Exchange | Latency p50 / p95 / p99 | Books valid | Reconnects |
+  |---|---|---|---|
+  | Kraken | 47 / 161 / 241 ms | 99.99 % | 0 |
+  | Bitstamp | 53 / 193 / 308 ms | 100 % | 0 |
+  | WhiteBIT | 102 / 302 / 518 ms | 95.6 % | 128 (105 `update_id` gaps, 15 silences, 7 HTTP 502) |
+  | Coinbase | 106 / 391 / 1184 ms | 88.8 % | 0 (stream later than 1 s under load, D18) |
+  | MEXC | 165 / 260 / 332 ms | 99.9 % | 6 |
+  | Binance | 173 / 356 / 3187 ms | 95.6 % | 3 (stream late on 2026-12-05 08:00-09:52, p99 over 5 s) |
+  | OKX | 177 / 296 / 371 ms | 100 % | 0 |
+
+  Event loop delay: mean 17 ms, p50 9 ms, p99 114 ms; it stayed under 160 ms (p99 per
+  hour) while the Binance and Coinbase delays above reached 5 s, so those were not the
+  engine's. 1,311 opportunities recorded, 175 alerted. A market fall around 22:46 UTC
+  (SOL from about 63 to 53 USDC) gave 731 of them between 22:40 and 23:30, the largest
+  on the thin USDC books of Kraken and Coinbase (SOL OKX → Kraken up to 557 bps net).
+  Outside that window most opportunities involve MEXC, which charges no fee on these
+  pairs: `TAO` Binance → MEXC 294 (median peak 17 bps net), `ADA` Binance → MEXC 45,
+  `TAO` OKX → MEXC 32; and `LINK` MEXC/Binance → Kraken 148 between 23:30 and 00:00.
+  Bitstamp took part in 6 opportunities.
+
+## D30 — Strasbourg keeps OKX and Bitstamp (2026-12-05)
+
+*Decision of the project owner, after the run of D29. Changes D29. Since D31 Strasbourg
+also monitors Bullish and Gate EU.*
+
+- **Excluded:** Kraken and Coinbase, "the fees are far too high" (0.80 % and 0.50 %
+  taker); WhiteBIT, instability. They join Bitfinex in `EXCLUDED_EXCHANGES`: the
+  configuration refuses them. Reasons, run figures and the code kept:
+  [EXCLUDED_EXCHANGES.md](EXCLUDED_EXCHANGES.md).
+- **Binance and MEXC off Strasbourg:** "neither is authorised under MiCA in Europe".
+  Their tag moves to Singapore (`sg`), like Bybit: the Strasbourg server no longer
+  monitors them, and the Singapore server will when it is redeployed (it still runs the
+  revision of D26).
+- **Strasbourg (`ovh`) now monitors OKX and Bitstamp.** Bitstamp lists 4 of the 13 assets
+  in USDC (BTC, ETH, SOL, XRP): 17 books (13 on OKX, 4 on Bitstamp) and 8 ordered pairs.
+  OKX's other 9 markets stay monitored, without a pair. Samples: about 37 MB a day.
+- **Singapore (`sg`):** Binance, MEXC and Bybit. Stopped on 2026-12-05 at the owner's
+  request (its alerts cluttered the Telegram channel): `docker compose stop`, data kept,
+  still on the revision of D26.
+- **Replays** of the recordings that hold Kraken, Coinbase or WhiteBIT leave them out
+  (D19): the replay fixture gives 12 books (Binance, OKX, MEXC, Bitstamp × 3 assets).
+
+## D31 — Bullish and Gate EU at Strasbourg (2026-12-05)
+
+*Decision of the project owner ("Ajouter les deux"), after a search for exchanges that are
+authorised under MiCA and charge reasonable fees. Adds to D30.*
+
+- **Rule:** Strasbourg monitors exchanges authorised under MiCA (ESMA interim register,
+  https://www.esma.europa.eu/esmas-activities/digital-finance-and-innovation/markets-crypto-assets-regulation-mica)
+  whose fees are reasonable. Candidates not taken: Gemini (0.40 % taker), KuCoin EU
+  (`api.kucoin.eu` answered 403 from Strasbourg), Crypto.com (no USDC market), Bybit EU
+  (API for broker applications only), One Trading and Blockchain.com (few USDC markets).
+- **Bullish** (Bullish Europe GmbH, BaFin). Fees (config/fees.yaml): taker 0.5 bps on the
+  "standard markets", 2 bps on the "token markets" (LINK, SUI, NEAR, AVAX; maker rebate
+  1.5 bps), "Individual" schedule. Bullish Europe trades on Bullish's single order book.
+  Stream: ccxt's `bullish`, topic `l2Orderbook`: a complete book (top 100) in every
+  message, dated by the exchange (`timestamp`); no fix needed. Bullish lists 10 of the 13
+  assets in USDC, of which 3 are not monitored:
+  - LINK/USDC and NEAR/USDC had an empty book, unchanged for 37 h and 80 h: a book that
+    never changes would end the session every `book_silence_timeout_s` (90 s);
+  - ADA/USDC is an inactive market: counted as an unusable book, with an error at every
+    connection.
+
+  New setting `exchanges.<id>.skip_assets` (`bullish: [LINK, NEAR, ADA]`): these markets
+  are handled as not listed (D21), so no pair involves them and no alert is sent. The
+  recording and replay tools keep the setting, restricted to the assets they use. Seven
+  books: BTC, ETH, SOL, XRP, TRX, SUI, AVAX (AVAX held 3 levels per side, SUI about 13).
+- **Gate EU** (Gate Technology Ltd, MFSA). Fees: 0.10 % taker and maker (VIP 0); the API's
+  per-pair `fee` "0.2" is documented as deprecated. Its order books are its own, not
+  gate.com's (other update ids and prices), and thinner: 10 to 20 levels per side, 0.03 to
+  2.5 BTC per level on BTC/USDC. All 13 assets are listed in USDC. Stream: ccxt's
+  `gateeu` class (EU hosts) with `fixes.GateEuSpotFixes`: channel `spot.order_book`, a
+  complete top 20 in every message, pushed only when the book changes, instead of ccxt's
+  `spot.order_book_update` aligned on a REST snapshot. Measured from Strasbourg, that
+  snapshot was older than the first update received in 11 of 34 requests (11 of the
+  first 13), and ccxt gives the connection up after three immediate attempts.
+- **Strasbourg (`ovh`) now:** OKX 13, Bitstamp 4, Bullish 7, Gate EU 13: 37 books and 78
+  ordered pairs (samples: about 360 MB a day). Gross difference needed for the 10 bps
+  net threshold: about 22 bps between Bullish and OKX or Gate EU, 32 bps between OKX and
+  Gate EU, 52 bps between Bullish and Bitstamp, 62 bps between Bitstamp and OKX or Gate
+  EU.
+- **Checks on 2026-12-05:** local CI and the live exchange tests from Strasbourg pass; all
+  37 books valid after deployment; a 20 s recording of the four exchanges (BTC, ETH, SOL)
+  replays with 12 of 12 books identical to the live run. `recording_6x3_20s.jsonl.gz`
+  (unused since D29) was removed with the owner's agreement; the four-exchange fixture
+  that replaces it is the recording of D32.
+- **First live window** (2026-12-05 11:51:48 to 13:47:31 UTC, `make vps-run-report`):
+  - lag p50/p99: Bitstamp 19/149 ms, Gate EU 118/575, OKX 129/248, Bullish 200/1,252;
+  - books valid: Bitstamp 100 %, OKX 99.4 %, Bullish 97.7 % (4 closures by the server,
+    code 1006; lag p99 above the 1 s limit), Gate EU 93.9 %: its stream stopped seven times for
+    more than 20 s, once for about 2 minutes (13:10 to 13:12), and closing the stalled
+    connection timed out;
+  - Bullish's top 20 levels hold little: 1,000 USDC on BTC/USDC, 660 on ETH/USDC, 3,100
+    on SOL/USDC, against 455,000, 30,000 and 16,000 USDC in its top 100. Its pairs had a
+    net spread at the 5,000 USDC reference size only 3 to 4 % of the time (OKX and
+    Gate EU pairs: 85 to 93 %). In the fixture, 14 of its 18 pairs are never evaluable;
+  - 50 opportunities recorded, 46 between OKX and Gate EU (BTC, ETH, SOL, NEAR; up to
+    47 bps net; at most 24 USDC of profit at the reference size and 130 USDC at the best
+    size, limited by the books' depth), most of them during a fall of BTC from 42,550 to
+    41,200 USDC (12:46 to 12:57) when Gate EU's BTC quotes stayed 10 to 27 bps above
+    OKX's; 4 BTC Bullish→OKX;
+  - engine: 203 book updates a second, 258 µs per update on average, event loop delay
+    p99 126 ms; 34 % of a core at the end of the window.
+
+## D32 — Bitstamp excluded, Bybit EU at Strasbourg, a 2-day run (2026-12-05)
+
+*Decisions of the project owner, after the first window of D31. Changes D30 and D31.*
+
+- **Bitstamp excluded** "for the same reason as Coinbase and Kraken: the fees are too
+  high" (0.40 % taker). It joins them in `EXCLUDED_EXCHANGES`; its code is kept
+  ([EXCLUDED_EXCHANGES.md](EXCLUDED_EXCHANGES.md)).
+- **Bybit EU added** (Bybit EU GmbH, authorised by the Austrian FMA under MiCA on
+  2025-05-28, ESMA register). It had been set aside in D31 because Bybit's guide says the
+  EU API "only support[s] "Connect to Third-Party Applications" feature for API broker
+  user": this concerns API keys (orders, phase 2), not the public books.
+  - Stream: ccxt's `bybiteu` class, `wss://stream.bybit.eu/v5/public/spot`, topic
+    `orderbook.50.<symbol>` as for Bybit (snapshot then changes, no published continuity
+    rule). The WebSocket page lists no EU host among its regional hostnames; from
+    Strasbourg the 12 books were served for 2 minutes, lag p50 116 ms and p99 121 ms,
+    each book updated at least every 6 s.
+  - Its books are its own, not bybit.com's: other prices at the same moment, and far more
+    depth (BTC/USDC: about 1.9 million USDC in the 20 best asks, against about 20,000 on
+    bybit.com).
+  - Markets: 12 of the 13 assets in USDC, all but TAO.
+  - Fees: 0.25 % for maker and taker orders, VIP 0 of the "single unified fee structure"
+    in force since 2026-10-05 (0.20 % from 250,000 EUR of assets). A 10 bps net
+    opportunity needs about 47 bps gross against OKX or Gate EU and 38 bps against
+    Bullish: higher than the other Strasbourg exchanges, lower than Bitstamp.
+- **Bullish depth:** not changed. Its pairs stay seldom evaluable at the 5,000 USDC
+  reference size (D31); the priority is the Strasbourg run.
+- **Strasbourg (`ovh`) now:** OKX 13, Bullish 7, Gate EU 13, Bybit EU 12: 45 books and
+  116 ordered pairs (samples: about 530 MB a day, at most about 1.6 GB with the 2-day
+  retention; 22 GB free on the server).
+- **Replay fixture:** `tests/fixtures/recording_4x3_20s.jsonl.gz` is a 20 s recording of
+  these four exchanges (BTC, ETH, SOL), 2026-12-05 14:08 UTC: its 12 books replay
+  identical to the live run; 15 of the 18 Bullish pairs are never evaluable in it. In the
+  seven-exchange fixture, replays now leave Bitstamp out too (9 books).
+- **2-day run:** with the alert amounts of D33, from the engine start given there. The
+  Singapore server is stopped (D30).
+
+## D33 — Alert amounts divided by 10 (2026-12-05)
+
+*Decision of the project owner: "divide by 10 the minimum amounts that trigger an alert;
+the minimum gain must be 0.5 on 500 USDC". Changes the values of D12, not its rules.*
+
+- `detection.reference_trade_size_usdc`: 5,000 → **500** USDC; `min_net_profit_usdc`:
+  5 → **0.5** USDC. `min_net_profit_bps` stays at 10: 0.5 USDC on 500 USDC is the same
+  10 bps, so the threshold in bps is unchanged and the USDC threshold does not raise it.
+  `max_trade_size_usdc` (50,000, the cap of the maximum profitable size) is not a trigger
+  and is unchanged.
+- Every value at the reference size follows: the net spread of alerts, records and
+  samples is computed for 500 USDC bought, closer to the best prices; an opportunity
+  shows profits ten times smaller at the reference size. The maximum profitable size is
+  computed as before.
+- Thinner books become evaluable: in the four-exchange fixture every ordered pair now has
+  a net spread (36 of 36; 21 at 5,000 USDC), Bullish's included.
+- Tests follow the shipped values (config, replay scenario: "net +2.01% | +10.04 USDC on
+  500 USDC").
+- **2-day run (D32):** engine started on 2026-12-05 at 14:16:39 UTC with these values,
+  45 of 45 books valid after 10 s. Report at the end:
+  `make vps-run-report VPS=ovh START=2026-12-05T14:16:39Z`.

@@ -1,20 +1,26 @@
 """Replay of a real recording through the production pipeline (section 9).
 
-``tests/fixtures/recording_6x3_20s.jsonl.gz`` was recorded on the VPS on 2026-11-26 with
-``make vps-record DURATION=20 ARGS="--exchanges binance okx bybit phemex mexc kucoin
---assets BTC ETH SOL"``: 20 s of the six exchanges, BTC, ETH and SOL against USDT, in
-recording format 2 (KuCoin's connection token included, docs/DECISIONS.md D23). Re-record
-it the same way after a ccxt upgrade that changes the parsed structures, or a change of
-the connections an exchange uses (D22: one Binance connection).
+``tests/fixtures/recording_7x3_20s.jsonl.gz`` was recorded on the Strasbourg server on
+2026-12-04 with ``make vps-record VPS=ovh DURATION=20 ARGS="--exchanges binance okx mexc
+bitstamp kraken coinbase whitebit --assets BTC ETH SOL"``: 20 s of the seven Strasbourg
+exchanges, BTC, ETH and SOL against USDC (docs/DECISIONS.md D28, D29), in recording
+format 2. Re-record it the same way after a ccxt upgrade that changes the parsed
+structures, or a change of the connections or channels an exchange uses (D22: one Binance
+connection).
+
+``tests/fixtures/recording_4x3_20s.jsonl.gz`` was recorded the same way on 2026-12-05 with
+``ARGS="--exchanges okx bullish gateeu bybiteu --assets BTC ETH SOL"``: the four
+Strasbourg exchanges of D32, whose streams send a complete book in every message (Bullish,
+Gate EU), are checked by ccxt (OKX) or send a snapshot then changes (Bybit EU).
 
 * the replay rebuilds every live book identically;
 * a frame removed from a Binance stream is a sequence gap: the connector resyncs the book;
 * a known scenario (Binance BTC prices lowered by 2 %) gives exactly one opportunity and
   two Telegram messages, marked REPLAY (``test_storage_db.py`` checks the database row).
-  Lowered rather than raised: buying on Binance and selling on OKX uses Binance's asks and
-  OKX's bids, which always hold more than the 5,000 USDT reference size in this
-  recording. Binance's 20 best BTC bids held about 4,000 USDT for a moment, which makes
-  the pair not evaluable and closes the opportunity.
+  Lowered rather than raised: buying on Binance and selling on MEXC uses Binance's asks and
+  MEXC's bids, whose 20 best levels always hold far more than the reference size in this
+  recording (at least 90,000 and 61,000 USDC). OKX's 20 best BTC/USDC asks held less than
+  5,000 USDC half of the time, the reference size until D33 (500 USDC since).
 """
 
 from __future__ import annotations
@@ -32,7 +38,8 @@ from arbitrage.replay.report import BacktestReport
 from arbitrage.storage.writer import ConnectFn
 from tests.helpers import REPO_ROOT, SHIPPED_CONFIG, FakeTelegram
 
-FIXTURE = REPO_ROOT / "tests" / "fixtures" / "recording_6x3_20s.jsonl.gz"
+FIXTURE = REPO_ROOT / "tests" / "fixtures" / "recording_7x3_20s.jsonl.gz"
+STRASBOURG_FIXTURE = REPO_ROOT / "tests" / "fixtures" / "recording_4x3_20s.jsonl.gz"
 SCENARIO_FACTOR = Decimal("0.98")
 
 
@@ -56,12 +63,12 @@ def is_binance_btc_depth(record: Record) -> bool:
         and record.get("x") == "binance"
         and isinstance(message, dict)
         and message.get("e") == "depthUpdate"
-        and message.get("s") == "BTCUSDT"
+        and message.get("s") == "BTCUSDC"
     )
 
 
 def is_binance_btc_snapshot(record: Record) -> bool:
-    return record["k"] == "rest" and record.get("x") == "binance" and record["s"] == "BTC/USDT"
+    return record["k"] == "rest" and record.get("x") == "binance" and record["s"] == "BTC/USDC"
 
 
 # -- books ----------------------------------------------------------------------------
@@ -70,8 +77,9 @@ def is_binance_btc_snapshot(record: Record) -> bool:
 async def test_replay_rebuilds_every_live_book_identically() -> None:
     result = await replay()
 
-    # 6 exchanges x 3 symbols.
-    assert len(result.books) == 18
+    # The recording holds 7 exchanges; Bitstamp, Kraken, Coinbase and WhiteBIT are excluded
+    # since (docs/EXCLUDED_EXCHANGES.md) and left out: 3 exchanges x 3 symbols.
+    assert len(result.books) == 9
     for (exchange, symbol), check in result.books.items():
         assert check.live > 0, (exchange, symbol)
         assert check.identical, (exchange, symbol, check)
@@ -85,22 +93,48 @@ async def test_replay_rebuilds_every_live_book_identically() -> None:
     assert result.stats.live_events == result.replay_events
 
     report = BacktestReport.build(result)
-    assert report.books_identical == (18, 18)
+    assert report.books_identical == (9, 9)
     text = report.to_text()
-    assert "Books: 18/18 rebuilt identical to the live run" in text
+    assert "Books: 9/9 rebuilt identical to the live run" in text
     assert "Connector incidents: live none; replay none" in text
     assert "Telegram: disabled" in text
-    # Every ordered pair of the 6 exchanges was evaluated (6 x 5 x 3 symbols).
-    assert len(result.best_spreads) == 90
+    # Every ordered pair of the 3 exchanges was evaluated (3 x 2 x 3 symbols).
+    assert len(result.best_spreads) == 18
     assert "Best net spread observed per pair" in text
-    assert "... and 80 more pairs" in text
+    assert "... and 8 more pairs" in text
+
+
+async def test_replay_of_the_strasbourg_exchanges_rebuilds_every_book_identically() -> None:
+    result = await replay(STRASBOURG_FIXTURE)
+
+    # OKX, Bullish, Gate EU and Bybit EU list BTC, ETH and SOL in USDC: 4 x 3 books.
+    assert {exchange for exchange, _symbol in result.books} == {
+        "okx",
+        "bullish",
+        "gateeu",
+        "bybiteu",
+    }
+    assert len(result.books) == 12
+    for (exchange, symbol), check in result.books.items():
+        assert check.live > 0, (exchange, symbol)
+        assert check.identical, (exchange, symbol, check)
+    for exchange, feed in result.feeds.items():
+        assert feed.frames > 0, exchange
+        assert feed.handler_errors == feed.forced_session_ends == 0, exchange
+    report = BacktestReport.build(result)
+    assert report.books_identical == (12, 12)
+    assert "Connector incidents: live none; replay none" in report.to_text()
+    # Every ordered pair was evaluated (4 x 3 x 3 symbols). At the 5,000 USDC reference
+    # size of D32, 15 of the 18 Bullish pairs never were: Bullish's 20 best levels hold
+    # about 1,000 USDC on BTC/USDC, more than the 500 USDC of D33.
+    assert len(result.best_spreads) == 36
 
 
 # -- sequence gap ---------------------------------------------------------------------
 
 
 def without_one_binance_btc_update(records: Iterator[Record]) -> Iterator[Record]:
-    """Drops the 20th Binance BTC/USDT depth update received after the REST snapshot."""
+    """Drops the 20th Binance BTC/USDC depth update received after the REST snapshot."""
     synced, seen = False, 0
     for record in records:
         if is_binance_btc_snapshot(record):
@@ -115,9 +149,9 @@ def without_one_binance_btc_update(records: Iterator[Record]) -> Iterator[Record
 async def test_a_missing_update_is_a_sequence_gap_and_the_book_is_resynced(
     tmp_path: Path,
 ) -> None:
-    only_binance_btc: dict[str, Any] = {"exchanges": ("binance",), "symbols": ("BTC/USDT",)}
+    only_binance_btc: dict[str, Any] = {"exchanges": ("binance",), "symbols": ("BTC/USDC",)}
     intact = await replay(FIXTURE, **only_binance_btc)
-    assert intact.books[("binance", "BTC/USDT")].identical
+    assert intact.books[("binance", "BTC/USDC")].identical
     assert not any(kind == "resync" for (_x, kind, _r) in intact.replay_events)
 
     gap = await replay(derived(tmp_path, without_one_binance_btc_update), **only_binance_btc)
@@ -125,7 +159,7 @@ async def test_a_missing_update_is_a_sequence_gap_and_the_book_is_resynced(
     # book (Binance: GapRecovery.BOOK) instead of using it.
     assert gap.replay_events[("binance", "resync", "sequence_gap")] == 1
     assert gap.feeds["binance"].handler_errors == 0
-    check = gap.books[("binance", "BTC/USDT")]
+    check = gap.books[("binance", "BTC/USDC")]
     assert 0 < check.matched < check.live  # no book after the gap was taken as valid
     text = BacktestReport.build(gap).to_text()
     assert "Books: 0/1 rebuilt DIFFERENT" in text
@@ -145,7 +179,7 @@ def _scale_levels(levels: list[list[Any]]) -> list[list[Any]]:
 
 
 def binance_btc_two_percent_lower(records: Iterator[Record]) -> Iterator[Record]:
-    """Every Binance BTC/USDT price (REST snapshot and WebSocket updates) times 0.98."""
+    """Every Binance BTC/USDC price (REST snapshot and WebSocket updates) times 0.98."""
     for record in records:
         if is_binance_btc_depth(record):
             message = dict(record["j"])
@@ -160,8 +194,8 @@ def binance_btc_two_percent_lower(records: Iterator[Record]) -> Iterator[Record]
 
 
 SCENARIO_OPTIONS: dict[str, Any] = {
-    "exchanges": ("binance", "okx"),
-    "symbols": ("BTC/USDT",),
+    "exchanges": ("binance", "mexc"),
+    "symbols": ("BTC/USDC",),
     "verify_books": False,  # the Binance books are no longer the recorded ones
 }
 
@@ -171,19 +205,20 @@ def scenario_recording(tmp_path: Path) -> Path:
 
 
 def check_scenario(result: BacktestResult, api: FakeTelegram) -> None:
-    """One opportunity, buy on Binance and sell on OKX, open until the recording ends."""
+    """One opportunity, buy on Binance and sell on MEXC, open until the recording ends."""
     (run,) = result.runs
     assert len(run.collector.opened) == 1
     (closed,) = run.collector.closed
-    assert (closed.key.buy_exchange, closed.key.sell_exchange) == ("binance", "okx")
+    assert (closed.key.buy_exchange, closed.key.sell_exchange) == ("binance", "mexc")
     assert closed.reason is CloseReason.SHUTDOWN
     assert closed.threshold_bps == result.config.detection.min_net_profit_bps
     assert closed.max_net_bps > 150  # about 2 % minus fees and rebalancing
     assert run.alerts == {"opportunity_open": 1, "opportunity_close": 1}
 
     opened, closing = api.sent
-    assert opened.startswith(REPLAY_PREFIX + "🟢 ARB OPEN BTC | net +1.")
-    assert closing.startswith(REPLAY_PREFIX + "⚪ ARB CLOSED BTC | Binance → OKX")
+    assert opened.startswith(REPLAY_PREFIX + "🟢 ARB OPEN BTC | net +2.")
+    assert "USDC on 500 USDC (reference size)" in opened
+    assert closing.startswith(REPLAY_PREFIX + "⚪ ARB CLOSED BTC | Binance → MEXC")
     assert result.telegram_sent == 2
 
     data = BacktestReport.build(result).to_json()
@@ -192,11 +227,11 @@ def check_scenario(result: BacktestResult, api: FakeTelegram) -> None:
     assert threshold["ended_with_recording"] == 1
     assert [pair["pair"] for pair in threshold["pairs"]] == [str(closed.key)]
     (row,) = threshold["opportunity_list"]
-    assert (row["buy"], row["sell"], row["ended_with_recording"]) == ("binance", "okx", True)
+    assert (row["buy"], row["sell"], row["ended_with_recording"]) == ("binance", "mexc", True)
     best, reverse = data["best_net_spreads"]  # both directions of the only pair
-    assert (best["buy"], best["sell"]) == ("binance", "okx")
+    assert (best["buy"], best["sell"]) == ("binance", "mexc")
     assert Decimal(best["net_bps"]) == closed.max_net_bps
-    assert (reverse["buy"], reverse["sell"]) == ("okx", "binance")
+    assert (reverse["buy"], reverse["sell"]) == ("mexc", "binance")
     assert Decimal(reverse["net_bps"]) < -200
 
 
@@ -236,7 +271,7 @@ async def test_thresholds_are_compared_in_one_pass(tmp_path: Path) -> None:
     text = BacktestReport.build(result).to_text()
     assert "10.0 bps" in text
     assert "1000.0 bps" in text
-    assert "Thresholds under" not in text  # 5 USDT on 5000 USDT: 10 bps
+    assert "Thresholds under" not in text  # 0.5 USDC on 500 USDC: 10 bps
 
 
 async def test_thresholds_below_the_min_profit_are_flagged(tmp_path: Path) -> None:
@@ -248,5 +283,5 @@ async def test_thresholds_below_the_min_profit_are_flagged(tmp_path: Path) -> No
     text = BacktestReport.build(result).to_text()
     assert (
         "Thresholds under 10.0 bps act as about 10.0 bps: an opportunity also needs"
-        " min_net_profit_usdt (5.00 USDT) at the reference size." in text
+        " min_net_profit_usdc (0.50 USDC) at the reference size." in text
     )

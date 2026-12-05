@@ -87,7 +87,7 @@ async def test_binance_watches_every_symbol_on_one_connection() -> None:
     exchange = _tapped(BINANCE)
     try:
         assets = ("BTC", "ETH", "SOL", "XRP", "BNB", "TRX", "LINK", "TAO", "SUI", "NEAR")
-        streams = {exchange.stream("spot", f"multipleOrderbook::{a}/USDT", 1) for a in assets}
+        streams = {exchange.stream("spot", f"multipleOrderbook::{a}/USDC", 1) for a in assets}
         assert streams == {"0"}
         # Subscriptions are throttled: cost 5 on a 50 ms token bucket, 4 messages a
         # second, below the 5 a second Binance allows per connection.
@@ -100,18 +100,18 @@ async def test_binance_watches_every_symbol_on_one_connection() -> None:
 # -- Phemex: scaled integers -------------------------------------------------------------
 
 _PHEMEX_BTC = {
-    "id": "sBTCUSDT",
-    "symbol": "BTC/USDT",
+    "id": "sBTCUSDC",
+    "symbol": "BTC/USDC",
     "base": "BTC",
-    "quote": "USDT",
+    "quote": "USDC",
     "baseId": "BTC",
-    "quoteId": "USDT",
+    "quoteId": "USDC",
     "type": "spot",
     "spot": True,
     "swap": False,
     "settle": None,
     "active": True,
-    "priceScale": 8,  # GET /public/products: "priceScale of sBTCUSDT ... i.e. 1e8"
+    "priceScale": 8,  # GET /public/products: "priceScale of sBTCUSDC ... i.e. 1e8"
     "valueScale": 8,
     "precision": {"price": 0.01, "amount": 1e-06},
     "limits": {},
@@ -134,7 +134,7 @@ async def test_phemex_scaled_integers_are_converted_exactly() -> None:
                 },
                 "depth": 30,
                 "sequence": 677996311,
-                "symbol": "sBTCUSDT",
+                "symbol": "sBTCUSDC",
                 "timestamp": 1590000000123456789,
                 "type": "snapshot",
             },
@@ -145,17 +145,17 @@ async def test_phemex_scaled_integers_are_converted_exactly() -> None:
                 "book": {"asks": [[8762500000000, 0]], "bids": []},  # qty 0 deletes
                 "depth": 30,
                 "sequence": 677996941,
-                "symbol": "sBTCUSDT",
+                "symbol": "sBTCUSDC",
                 "timestamp": 1590000000223456789,
                 "type": "incremental",
             },
         )
         message_hash, raw = client.resolved[-1]
-        assert message_hash == "orderbook:BTC/USDT"
+        assert message_hash == "orderbook:BTC/USDC"
         book = book_from_ccxt(
             raw,
             exchange="phemex",
-            symbol="BTC/USDT",
+            symbol="BTC/USDC",
             depth=20,
             received_mono_ns=0,
             received_utc_ns=0,
@@ -175,12 +175,12 @@ async def test_phemex_scaled_integers_are_converted_exactly() -> None:
 # -- KuCoin: complete top-50 books, heartbeat -------------------------------------------
 
 _KUCOIN_BTC = {
-    "id": "BTC-USDT",
-    "symbol": "BTC/USDT",
+    "id": "BTC-USDC",
+    "symbol": "BTC/USDC",
     "base": "BTC",
-    "quote": "USDT",
+    "quote": "USDC",
     "baseId": "BTC",
-    "quoteId": "USDT",
+    "quoteId": "USDC",
     "type": "spot",
     "spot": True,
     "swap": False,
@@ -194,7 +194,7 @@ _KUCOIN_BTC = {
 def _kucoin_depth50(asks: list[list[str]], bids: list[list[str]], timestamp: int) -> Any:
     # "Orderbook - Level 50" message as documented (https://www.kucoin.com/docs-new/3470070w0).
     return {
-        "topic": "/spotMarket/level2Depth50:BTC-USDT",
+        "topic": "/spotMarket/level2Depth50:BTC-USDC",
         "type": "message",
         "subject": "level2",
         "data": {"asks": asks, "bids": bids, "timestamp": timestamp},
@@ -219,11 +219,11 @@ async def test_kucoin_level50_pushes_replace_the_whole_book() -> None:
             client, _kucoin_depth50([["95964.4", "0.5"]], [["95964.2", "1.2"]], 1733124805173)
         )
         message_hash, raw = client.resolved[-1]
-        assert message_hash == "orderbook:BTC/USDT"
+        assert message_hash == "orderbook:BTC/USDC"
         book = book_from_ccxt(
             raw,
             exchange="kucoin",
-            symbol="BTC/USDT",
+            symbol="BTC/USDC",
             depth=20,
             received_mono_ns=0,
             received_utc_ns=0,
@@ -275,11 +275,12 @@ async def test_kucoin_subscribes_to_level50_and_pings_twice_per_interval() -> No
 # -- Bitfinex: currency alias ------------------------------------------------------------
 
 
-async def test_bitfinex_ust_is_usdt() -> None:
+async def test_bitfinex_udc_is_usdc() -> None:
     exchange = ccxt.pro.bitfinex()
     try:
-        # tBTCUST is BTC/USDT: Bitfinex names Tether "UST" (conf pub:map:currency:label).
-        assert exchange.safe_currency_code("UST") == "USDT"
+        # tBTCUDC is BTC/USDC: Bitfinex names USD Coin "UDC" ("USDc" in
+        # https://api-pub.bitfinex.com/v2/conf/pub:map:currency:label, checked 2026-12-04).
+        assert exchange.safe_currency_code("UDC") == "USDC"
     finally:
         await exchange.close()
 
@@ -287,7 +288,7 @@ async def test_bitfinex_ust_is_usdt() -> None:
 # -- MEXC: protobuf version guard --------------------------------------------------------
 
 
-def _mexc_depth(from_version: int | None, to_version: int | None, symbol: str = "BTCUSDT") -> bytes:
+def _mexc_depth(from_version: int | None, to_version: int | None, symbol: str = "BTCUSDC") -> bytes:
     push = PushDataV3ApiWrapper_pb2.PushDataV3ApiWrapper(
         channel=f"spot@public.aggre.depth.v3.api.pb@100ms@{symbol}",
         symbol=symbol,
@@ -311,15 +312,15 @@ async def test_mexc_guard_detects_version_gaps_per_symbol() -> None:
         guard = MexcDepthVersionGuard(exchange)
         assert guard.check(_mexc_depth(10, 12)) is None
         assert guard.check(_mexc_depth(13, 13)) is None  # fromVersion = previous toVersion + 1
-        assert guard.check(_mexc_depth(500, 501, symbol="ETHUSDT")) is None  # own sequence
+        assert guard.check(_mexc_depth(500, 501, symbol="ETHUSDC")) is None  # own sequence
         assert guard.check(_mexc_depth(15, 20)) == (
-            "BTCUSDT",
+            "BTCUSDC",
             "depth version gap: fromVersion 15 after toVersion 13",
         )
         assert guard.check(_mexc_depth(21, 22)) is None  # continuity is tracked again
         assert guard.check({"id": 0, "code": 0, "msg": "PONG"}) is None  # JSON control frame
         assert guard.check(_mexc_depth(None, None)) == (
-            "BTCUSDT",
+            "BTCUSDC",
             "depth push without fromVersion/toVersion",
         )
     finally:
@@ -377,14 +378,14 @@ async def test_mexc_snapshot_is_requested_on_the_first_push() -> None:
     try:
         exchange.spawn = lambda method, *args: spawned.append((method.__name__, args[2]))
         client = _Client()
-        ack = {"id": 0, "code": 0, "msg": "spot@public.aggre.depth.v3.api.pb@100ms@TRXUSDT"}
+        ack = {"id": 0, "code": 0, "msg": "spot@public.aggre.depth.v3.api.pb@100ms@TRXUSDC"}
         exchange.handle_order_book_subscription(client, ack)
-        push = {"symbol": "TRXUSDT", "publicAggreDepths": _push(10, 12, [("0.3", "50")])}
+        push = {"symbol": "TRXUSDC", "publicAggreDepths": _push(10, 12, [("0.3", "50")])}
         exchange.handle_order_book(client, push)
-        assert spawned == [("load_order_book", "TRXUSDT")]
+        assert spawned == [("load_order_book", "TRXUSDC")]
         exchange.handle_order_book(client, {**push, "publicAggreDepths": _push(13, 13, [])})
         assert len(spawned) == 1  # requested once; both pushes wait in the cache
-        assert len(exchange.orderbooks["TRXUSDT"].cache) == 2
+        assert len(exchange.orderbooks["TRXUSDC"].cache) == 2
     finally:
         await exchange.close()
 
@@ -404,8 +405,8 @@ async def test_mexc_snapshot_depth_and_spot_only_markets() -> None:
     try:
         exchange.fetch_order_book = fetch_order_book
         exchange.fetch_spot_markets = fetch_spot_markets
-        await exchange.fetch_rest_order_book_safe("BTC/USDT")
+        await exchange.fetch_rest_order_book_safe("BTC/USDC")
         await exchange.fetch_markets()
-        assert calls == [("BTC/USDT", MEXC_SNAPSHOT_LIMIT), ("spot-markets", {})]
+        assert calls == [("BTC/USDC", MEXC_SNAPSHOT_LIMIT), ("spot-markets", {})]
     finally:
         await exchange.close()

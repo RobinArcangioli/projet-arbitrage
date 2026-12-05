@@ -7,6 +7,10 @@ and the error message points to this file.
 | Exchange | Excluded on | Reason |
 |----------|-------------|--------|
 | Bitfinex | 2026-11-26 | Its order book messages carry no exchange timestamp |
+| Bitstamp | 2026-12-05 | Its trading fees are too high (0.40 % taker) |
+| Kraken | 2026-12-05 | Its trading fees are far too high (0.80 % taker) |
+| Coinbase | 2026-12-05 | Its trading fees are far too high (0.50 % taker) |
+| WhiteBIT | 2026-12-05 | Its stream is unstable |
 
 ## Bitfinex
 
@@ -74,3 +78,62 @@ Two conditions would both have to hold:
 
 The entry would then be removed from `EXCLUDED_EXCHANGES`, together with this section,
 after a new decision.
+
+## Kraken and Coinbase
+
+**Decision of the project owner, 2026-12-05:** "the fees are far too high". Both were
+added on 2026-12-04 (docs/DECISIONS.md D29) and monitored during the 15-hour run of
+2026-12-04 to 2026-12-05.
+
+- **Fees.** Lowest tier, taker: Kraken 0.80 % (Kraken Pro, Tier 1), Coinbase 0.50 %
+  (Advanced), against 0 to 0.10 % on the other exchanges (`config/fees.yaml`). With
+  the 2 bps rebalancing cost, a 10 bps net opportunity between Kraken and Coinbase needs
+  a gross difference of about 142 bps; between Kraken and OKX about 102 bps.
+- **What the run showed.** Their links passed the threshold almost only during the
+  market fall of 2026-12-04 around 22:46 UTC, when their thin USDC books followed the move
+  late (SOL OKX → Kraken up to 557 bps net), and in the half hour after it (`LINK` →
+  Kraken). Kraken had the lowest latency of the run (p50 47 ms, p99 241 ms); Coinbase's
+  stream arrived more than 1 s late under load, so its books were valid 88.8 % of the
+  time. Together they took about half of the engine's CPU (D29).
+
+## Bitstamp
+
+**Decision of the project owner, 2026-12-05 (D32):** excluded "for the same reason as
+Coinbase and Kraken: the fees are too high". Bitstamp came back on 2026-12-04 (D29) and
+was kept at Strasbourg by D30.
+
+- **Fees.** Lowest tier of the "Unified Fee Schedule" valid from 2026-12-01: taker
+  0.40 %, maker 0.30 %. A 10 bps net opportunity needed a gross difference of about
+  52 bps against Bullish and 62 bps against OKX or Gate EU.
+- **What the runs showed.** Bitstamp lists 4 of the 13 assets in USDC (BTC, ETH, SOL,
+  XRP). Its stream was the most regular at Strasbourg: lag p50 19 ms and p99 149 ms,
+  books valid 100 % of the time, no reconnection (window of 2026-12-05 11:51 to 13:47
+  UTC, D31). In that window none of its 24 pairs reached the threshold.
+
+## WhiteBIT
+
+**Decision of the project owner, 2026-12-05:** instability. During the same run:
+
+- 105 `update_id` gaps (`past_update_id` after a different `update_id`: messages
+  missing on the stream), each followed by a session restart, as WhiteBIT's documentation
+  asks ("re-subscribe to resync");
+- 15 silences of more than 20 s, 7 refused connections (HTTP 502), 9 crossed books;
+- 128 reconnections in all, 59 of the gaps between 22:00 and 00:00 UTC (market fall);
+  books valid 95.6 % of the time, book age p99 about 70 s.
+
+WhiteBIT's fee page also states that new registrations of EU and EEA residents are
+suspended (MiCA) until WhiteBIT EU opens.
+
+## Consequences of the 2026-12-05 exclusions
+
+- `config/config.yaml` lists `bitstamp`, `kraken`, `coinbase` and `whitebit` with
+  `enabled: false`; `true` stops the service at startup with a configuration error.
+- Their code is kept: the connector profiles and fixes (Bitstamp complete-book channel,
+  Kraken checksum, Coinbase `event_time` dating and pacing, WhiteBIT endpoint and
+  `update_id` guard), their unit tests (`tests/unit/test_exchange_fixes.py`) and their
+  fee entries. The seven-exchange replay fixture holds their data; replays leave them out
+  unless asked for, which the configuration then refuses.
+- Re-enabling one needs a new decision: lower fees for Bitstamp, Kraken or Coinbase (a
+  higher volume tier or a new schedule), a stable stream for WhiteBIT, checked by a new
+  live run. Each would also need a server tag (D29).
+

@@ -111,7 +111,7 @@ def _parser() -> argparse.ArgumentParser:
         "--speed", type=float, default=0.0, help="0: as fast as possible (default), 1: real time"
     )
     rep.add_argument("--exchanges", nargs="+", default=(), help="subset of the recorded ones")
-    rep.add_argument("--symbols", nargs="+", default=(), help="subset, e.g. BTC/USDT")
+    rep.add_argument("--symbols", nargs="+", default=(), help="subset, e.g. BTC/USDC")
     rep.add_argument(
         "--telegram",
         action="store_true",
@@ -132,10 +132,18 @@ def restrict(config: AppConfig, exchanges: Sequence[str], assets: Sequence[str])
     if unknown:
         raise ConfigError(f"not enabled in the configuration: {', '.join(unknown)}")
     data: dict[str, Any] = config.model_dump()
-    if exchanges:
-        data["exchanges"] = {x: {"enabled": True} for x in enabled if x in exchanges}
-    if assets:
-        data["assets"] = [a for a in config.assets if a in {x.upper() for x in assets}]
+    kept = [a for a in config.assets if not assets or a in {x.upper() for x in assets}]
+    data["assets"] = kept
+    # The chosen exchanges keep their settings; their skipped assets (D31) are restricted
+    # to the chosen ones.
+    data["exchanges"] = {
+        exchange.value: {
+            **settings.model_dump(),
+            "skip_assets": [a for a in settings.skip_assets if a in kept],
+        }
+        for exchange, settings in config.exchanges.items()
+        if not exchanges or exchange.value in exchanges
+    }
     return AppConfig.model_validate(data)
 
 

@@ -40,9 +40,9 @@ def common_amount(buy: MarketSpec, sell: MarketSpec, amount: Decimal) -> Decimal
     return rounded
 
 
-def below_minimum(spec: MarketSpec, amount: Decimal, notional_usdt: Decimal) -> bool:
-    """True when an order of ``amount`` worth ``notional_usdt`` is under the exchange's
+def below_minimum(spec: MarketSpec, amount: Decimal, notional_usdc: Decimal) -> bool:
+    """True when an order of ``amount`` worth ``notional_usdc`` is under the exchange's
     minimum amount or minimum cost."""
     if spec.min_amount is not None and amount < spec.min_amount:
         return True
-    return spec.min_cost_usdt is not None and notional_usdt < spec.min_cost_usdt
+    return spec.min_cost_usdc is not None and notional_usdc < spec.min_cost_usdc

@@ -75,8 +75,8 @@ class DetectionEngine:
         self._sink = sink
         self._metrics = metrics
         self._sizes = SizeSettings(
-            reference_trade_size_usdt=settings.reference_trade_size_usdt,
-            max_trade_size_usdt=settings.max_trade_size_usdt,
+            reference_trade_size_usdc=settings.reference_trade_size_usdc,
+            max_trade_size_usdc=settings.max_trade_size_usdc,
             rebalancing_cost_bps=settings.rebalancing_cost_bps,
         )
         self._pairs: list[_Pair] = []
@@ -92,8 +92,8 @@ class DetectionEngine:
                         tracker=OpportunityTracker(
                             key,
                             threshold_bps=settings.min_net_profit_bps,
-                            min_net_profit_usdt=settings.min_net_profit_usdt,
-                            reference_size_usdt=settings.reference_trade_size_usdt,
+                            min_net_profit_usdc=settings.min_net_profit_usdc,
+                            reference_size_usdc=settings.reference_trade_size_usdc,
                             min_persistence_ms=settings.min_persistence_ms,
                             close_grace_ms=settings.close_grace_ms,
                         ),

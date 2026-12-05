@@ -11,77 +11,146 @@
 #
 # Optional per-market overrides, keyed by unified symbol:
 #   markets:
-#     BTC/USDT: { taker: 0.0005, maker: 0, source: https://..., verified: 2026-11-23 }
+#     BTC/USDC: { taker: 0.0005, maker: 0, source: https://..., verified: 2026-12-04 }
 #
-# The service refuses to start if an enabled exchange has no entry here.
+# The service refuses to start if an enabled exchange has no entry here. Rates are those of
+# the <asset>/USDC pairs (docs/DECISIONS.md D28); Phemex and KuCoin, suspended, have no entry
+# until their USDC rates are checked.
 
 exchanges:
   binance:
-    taker: 0.001
+    taker: 0.00095
     maker: 0.001
-    source: https://www.binance.com/en/fee/trading
-    verified: 2026-11-26
+    source: https://www.binance.com/en/fee/usdcPromo
+    verified: 2026-12-04
     note: >-
-      "Regular User" row: maker 0.100 %, taker 0.100 % (0.075 % when paying fees in BNB,
-      not applied here). None of the 13 monitored <asset>/USDT pairs is in the "Spot
-      Promotions" list (https://www.binance.com/en/fee/tradingPromote), searched coin by
-      coin on 2026-11-26.
+      "USDC Promo": "Taker Fee Promotion for USDC Spot and Margin Trading Pairs", "Regular
+      User" row: maker Standard (0.100 %, https://www.binance.com/en/fee/trading), taker
+      0.09500 %. The 13 monitored <asset>/USDC pairs are all in its "Promotional Pairs"
+      list; none is in the "Zero Fee" list (only EUR/USDC, FDUSD/USDC, U/USDC, USD1/USDC,
+      USDC/USD, USDC/USDT matched USDC on 2026-12-04). Not applied: BNB discount (25 %).
 
   okx:
     taker: 0.001
     maker: 0.0008
     source: https://www.okx.com/fees
-    verified: 2026-11-26
+    verified: 2026-12-04
     note: >-
       Spot, Standard, "Regular user": maker 0.0800 %, taker 0.1000 %. Served from
       France as the European page (okx.com/en-eu/fees); OKX states that fees may vary
-      by region. Its "Zero-fee pairs" list has no USDT pair (BTC-PLN, ETH-PLN, USDC-EUR,
-      USDC-PLN on 2026-11-26).
+      by region. Its "Zero-fee pairs" list holds USDC-EUR only on 2026-12-04.
+
+  mexc:
+    taker: 0
+    maker: 0
+    source: https://api.mexc.com/api/v3/exchangeInfo
+    verified: 2026-12-04
+    to_verify: true
+    note: >-
+      takerCommission 0 / makerCommission 0 for the 13 monitored <asset>USDC symbols in
+      the official exchangeInfo endpoint: zero-fee pairs. Such promotions end without
+      notice. The fee page (https://www.mexc.com/fee) shows no rates without signing in
+      and states that they may vary with platform events or user region.
+
+  bitstamp:
+    taker: 0.004
+    maker: 0.003
+    source: https://www.bitstamp.net/fee-schedule/
+    verified: 2026-12-04
+    note: >-
+      "Unified Fee Schedule Valid from 1 December 2026", "Trading fees (all pairs)",
+      30 days USD volume "< $10,000": Standard maker 0.30 %, Standard taker 0.40 %. The
+      monitored pairs are not in the "FX / Stablecoin pairs" list (lower rates).
+
+  bullish:
+    taker: 0.00005
+    maker: 0
+    source: https://support.exchange.bullish.com/servicedesk/customer/portal/1/article/9373547
+    verified: 2026-12-05
+    note: >-
+      "Understanding fees", "Trade fee schedule" (updated 2026-10-01), "Individual"
+      customers (ADTV under 0.01 % of the exchange's), "Standard markets": maker 0 bps,
+      taker 0.5 bps. "This fee schedule applies to all Bullish customers"; Bullish Europe
+      uses the same order book. The "Token markets" (maker -1.5 bps, taker 2 bps) include
+      LINK/USDC, SUI/USDC, NEAR/USDC and AVAX/USDC (overrides below). "The trading fee(s)
+      presented at the time of trading ... take precedence".
+    markets:
+      LINK/USDC: { taker: 0.0002, maker: -0.00015, source: "https://support.exchange.bullish.com/servicedesk/customer/portal/1/article/9373547", verified: 2026-12-05 }
+      SUI/USDC:  { taker: 0.0002, maker: -0.00015, source: "https://support.exchange.bullish.com/servicedesk/customer/portal/1/article/9373547", verified: 2026-12-05 }
+      NEAR/USDC: { taker: 0.0002, maker: -0.00015, source: "https://support.exchange.bullish.com/servicedesk/customer/portal/1/article/9373547", verified: 2026-12-05 }
+      AVAX/USDC: { taker: 0.0002, maker: -0.00015, source: "https://support.exchange.bullish.com/servicedesk/customer/portal/1/article/9373547", verified: 2026-12-05 }
+
+  gateeu:
+    taker: 0.001
+    maker: 0.001
+    source: https://www.gate.com/en-eu/fee
+    verified: 2026-12-05
+    note: >-
+      Gate EU "Spot Trading Fee", "VIP 0" (30-day volume 0 EUR): maker 0.1 %, taker
+      0.1 %. GET https://api.gateeu.com/api/v4/spot/currency_pairs shows ``fee`` "0.2" on
+      the 13 <asset>_USDC pairs, a field documented as "Trading fee rate(deprecated)"
+      (https://www.gate.com/en-eu/docs/developers/apiv4/); the account's own rates come from
+      GET /wallet/fee, which needs an API key. Not applied: GT discount.
+
+  bybiteu:
+    taker: 0.0025
+    maker: 0.0025
+    source: https://www.bybit.eu/en-EU/help-center/article/Trading-Fee-Structure
+    verified: 2026-12-05
+    note: >-
+      "Bybit EU Trading Fee Structure" (updated 2026-10-05): "a single unified fee
+      structure, one clear rate" since 2026-10-05, Spot and Spot Margin, "VIP 0", asset
+      balance under 100,000 EUR: 0.25 % (0.22 % from 100,000 EUR, 0.20 % from 250,000,
+      0.15 % from 500,000). The same rate applies to maker and taker orders. "For the
+      accurate fee rates, please always refer to the My Fee Rate page".
+
+  kraken:
+    taker: 0.008
+    maker: 0.004
+    source: https://www.kraken.com/pro/fees
+    verified: 2026-12-04
+    note: >-
+      Kraken Pro, "Spot, Futures & RWA Perps", "Tier 1 ($0+ spot or $0+ fut.)": spot
+      maker 0.40 %, taker 0.80 %. The "Eligible discounted pairs" (-0.02 %) lower the
+      maker rate only (0.38 %, taker unchanged); the 634 pairs were not checked one by
+      one. Kraken app (instant buy/sell) fees are separate and not used.
+
+  coinbase:
+    taker: 0.005
+    maker: 0.0025
+    source: https://www.coinbase.com/en-fr/advanced-vip
+    verified: 2026-12-04
+    note: >-
+      Coinbase Advanced "Fee Levels", "Intro" (>= $0 spot volume): spot maker 0.2500 %,
+      spot taker 0.5000 % (page served for France; "fee level criteria are subject to
+      change"). The help page (https://help.coinbase.com/en/coinbase/trading-and-funding/advanced-trade/advanced-trade-fees)
+      shows the account's own rates only after signing in, and "Certain pairs have
+      separate fee schedules" (stablecoin pairs, not monitored).
+
+  whitebit:
+    taker: 0.001
+    maker: 0.001
+    source: https://whitebit.com/trading-data/trading-fees
+    verified: 2026-12-04
+    note: >-
+      "Spot trading fees": taker 0.1 %, maker 0.1 % ("the trading fees can vary for some
+      pairs"): takerFee / makerFee 0.1 (%) for the 13 monitored <asset>_USDC markets in
+      GET https://whitebit.com/api/v4/public/markets. The same page announces that new
+      registrations of EU and EEA residents are suspended (MiCA) until WhiteBIT EU.
 
   bybit:
     taker: 0.001
     maker: 0.001
     source: https://www.bybit.com/en/help-center/article/Trading-Fee-Structure
     verified: 2026-11-26
-    note: >-
-      VIP 0, Spot Trading (Crypto-Crypto): taker 0.1000 %, maker 0.1000 % (article
-      updated 2026-11-20). Bybit states that rates may vary by region. The "Adventure
-      Zone" pairs cost 0.2 %: none of the monitored pairs is in a zone (empty
-      ``symbolType`` in GET /v5/market/instruments-info, "the region to which the trading
-      pair belongs", https://bybit-exchange.github.io/docs/v5/market/instrument).
-
-  phemex:
-    taker: 0.001
-    maker: 0.001
-    source: https://api.phemex.com/public/products
-    verified: 2026-11-26
     to_verify: true
     note: >-
-      defaultTakerFee / defaultMakerFee = 0.001 for the 13 monitored spot products
-      (sBTCUSDT ... sARBUSDT) in the official public products endpoint. The fee page
-      (https://phemex.com/fees-conditions) shows no rates without signing in.
-
-  mexc:
-    taker: 0.0005
-    maker: 0
-    source: https://api.mexc.com/api/v3/exchangeInfo
-    verified: 2026-11-26
-    to_verify: true
-    note: >-
-      takerCommission 0.0005 / makerCommission 0 for 12 of the 13 monitored symbols in
-      the official exchangeInfo endpoint (XRPUSDT: see below). The fee page
-      (https://www.mexc.com/fee) shows no rates without signing in and states that they
-      may vary with platform events or user region.
-    markets:
-      XRP/USDT:
-        taker: 0
-        maker: 0
-        source: https://api.mexc.com/api/v3/exchangeInfo
-        verified: 2026-11-26
-        to_verify: true
-        note: >-
-          takerCommission 0 / makerCommission 0 for XRPUSDT in exchangeInfo: a zero-fee
-          pair. Such promotions end without notice; check before relying on it.
+      Monitored from Singapore only (D29). VIP 0, Spot Trading (Crypto-Crypto): taker
+      0.1000 %, maker 0.1000 % (article read 2026-11-26 for the USDT pairs, not re-read
+      for USDC). Bybit states that rates may vary by region. The 12 listed <asset>USDC
+      pairs (no TAO) have an empty ``symbolType`` in GET /v5/market/instruments-info on
+      2026-12-04: none is in an "Adventure Zone" (0.2 %,
+      https://bybit-exchange.github.io/docs/v5/market/instrument).
 
   bitfinex:
     taker: 0
@@ -92,16 +161,3 @@ exchanges:
       "Spot and Margin trades: Maker fees Zero, Taker fees Zero". Zero fees are permanent
       and apply to every customer, with no volume or token condition
       (https://www.bitfinex.com/zero-fee-trading/).
-
-  kucoin:
-    taker: 0.001
-    maker: 0.001
-    source: https://www.kucoin.com/vip/privilege/fee
-    verified: 2026-11-26
-    note: >-
-      "VIP 0" row, "Spot Class A Maker/Taker": 0.1%/0.1%. The 13 monitored assets are
-      listed in Spot Class A ("fee tiers are determined by the base currency", BTC, ETH
-      and SOL on 2026-11-26, the 10 others checked the same day); 20 % lower when
-      paying fees in KCS, not applied here. The page warns that "Actual fees may vary for
-      certain coins", and it suggested the KuCoin EU site from a French location, whose
-      rates were not checked.

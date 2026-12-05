@@ -77,7 +77,7 @@ def evaluation_fields(evaluation: PairEvaluation) -> dict[str, object]:
     max_size = evaluation.max_size
     return {
         "net_bps": _round(ref.net_bps, 2),
-        "net_usdt": _round(ref.net_profit_usdt, 2),
+        "net_usdc": _round(ref.net_profit_usdc, 2),
         "gross_bps": _round(ref.gross_bps, 2),
         "fees_bps": _round(ref.fees_bps, 2),
         "rebalancing_bps": _round(ref.rebalancing_bps, 2),
@@ -87,7 +87,7 @@ def evaluation_fields(evaluation: PairEvaluation) -> dict[str, object]:
         "buy_taker_fee": str(ref.buy_fee_rate),
         "sell_taker_fee": str(ref.sell_fee_rate),
         "max_size": str(max_size.amount) if max_size else "0",
-        "max_size_net_usdt": _round(max_size.economics.net_profit_usdt, 2) if max_size else "0",
+        "max_size_net_usdc": _round(max_size.economics.net_profit_usdc, 2) if max_size else "0",
         "max_size_limited_by": max_size.limited_by.value if max_size else None,
         "book_age_ms": [round(evaluation.buy_book_age_ms), round(evaluation.sell_book_age_ms)],
     }

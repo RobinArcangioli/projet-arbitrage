@@ -1,5 +1,5 @@
 """Opportunity lifecycle (section 3.5): range ``[threshold : max]``, duration, grace period,
-persistence. Settings: threshold 10 bps and 5 USDT, persistence 300 ms, grace 200 ms."""
+persistence. Settings: threshold 10 bps and 5 USDC, persistence 300 ms, grace 200 ms."""
 
 from __future__ import annotations
 
@@ -22,23 +22,23 @@ from arbitrage.engine.types import (
 D = Decimal
 MS = 1_000_000
 T0_UTC_NS = 1_700_000_000_000 * MS
-KEY = OpportunityKey(symbol="BTC/USDT", buy_exchange="mexc", sell_exchange="bybit")
+KEY = OpportunityKey(symbol="BTC/USDC", buy_exchange="mexc", sell_exchange="bybit")
 
 
-def evaluation(net_bps: str, at_ms: int, net_usdt: str = "10") -> PairEvaluation:
-    fill = Fill(amount=D(1), notional_usdt=D(100), levels=1)
+def evaluation(net_bps: str, at_ms: int, net_usdc: str = "10") -> PairEvaluation:
+    fill = Fill(amount=D(1), notional_usdc=D(100), levels=1)
     reference = TradeEconomics(
         amount=D(1),
         buy=fill,
         sell=fill,
         buy_fee_rate=D(0),
         sell_fee_rate=D(0),
-        buy_fee_usdt=D(0),
-        sell_fee_usdt=D(0),
-        buy_cost_usdt=D(100),
-        sell_proceeds_usdt=D(100),
-        rebalancing_usdt=D(0),
-        net_profit_usdt=D(net_usdt),
+        buy_fee_usdc=D(0),
+        sell_fee_usdc=D(0),
+        buy_cost_usdc=D(100),
+        sell_proceeds_usdc=D(100),
+        rebalancing_usdc=D(0),
+        net_profit_usdc=D(net_usdc),
         net_bps=D(net_bps),
         gross_bps=D(net_bps) + D(20),
         fees_bps=D(20),
@@ -65,16 +65,16 @@ class Script:
         default_factory=lambda: OpportunityTracker(
             KEY,
             threshold_bps=D(10),
-            min_net_profit_usdt=D(5),
-            reference_size_usdt=D(5000),
+            min_net_profit_usdc=D(5),
+            reference_size_usdc=D(5000),
             min_persistence_ms=300,
             close_grace_ms=200,
         )
     )
     events: list[OpportunityEvent] = field(default_factory=list)
 
-    def at(self, ms: int, net_bps: str | None, net_usdt: str = "10") -> list[OpportunityEvent]:
-        item = None if net_bps is None else evaluation(net_bps, ms, net_usdt)
+    def at(self, ms: int, net_bps: str | None, net_usdc: str = "10") -> list[OpportunityEvent]:
+        item = None if net_bps is None else evaluation(net_bps, ms, net_usdc)
         new = self.tracker.observe(item, ms * MS, T0_UTC_NS + ms * MS)
         self.events += new
         return new
@@ -126,7 +126,7 @@ def test_range_and_duration() -> None:
     assert closed.peak.at_utc_ns == utc(100)
     assert closed.gross_bps_at_max == D(40)
     assert closed.reason is CloseReason.BELOW_THRESHOLD
-    assert closed.reference_size_usdt == D(5000)
+    assert closed.reference_size_usdc == D(5000)
     assert s.state() is TrackerState.IDLE
 
 
@@ -192,11 +192,11 @@ def test_late_tick_still_uses_the_drop_time() -> None:
 
 def test_both_thresholds_apply_and_are_inclusive() -> None:
     s = Script()
-    s.at(0, "15", net_usdt="4.99")  # enough bps, not enough USDT
+    s.at(0, "15", net_usdc="4.99")  # enough bps, not enough USDC
     assert s.state() is TrackerState.IDLE
-    s.at(10, "9.99", net_usdt="50")
+    s.at(10, "9.99", net_usdc="50")
     assert s.state() is TrackerState.IDLE
-    s.at(20, "10", net_usdt="5")  # exactly the thresholds
+    s.at(20, "10", net_usdc="5")  # exactly the thresholds
     assert s.state() is TrackerState.PENDING
 
 
@@ -242,8 +242,8 @@ def test_no_persistence_opens_at_once() -> None:
     tracker = OpportunityTracker(
         KEY,
         threshold_bps=D(10),
-        min_net_profit_usdt=D(0),
-        reference_size_usdt=D(5000),
+        min_net_profit_usdc=D(0),
+        reference_size_usdc=D(5000),
         min_persistence_ms=0,
         close_grace_ms=0,
     )

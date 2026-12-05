@@ -4,7 +4,7 @@
 Usage: uv run python scripts/engine_benchmark.py [--updates N] [--levels L]
        (or: make bench, make vps-bench to run it on the server).
 
-The enabled exchanges of the shipped configuration (six), BTC/ETH/SOL against USDT, books
+The enabled exchanges of the shipped configuration (six), BTC/ETH/SOL against USDC, books
 of ``--levels`` levels per side (the shipped ``order_book_depth`` is 20) and the shipped
 detection settings. Each update replaces one random book and calls
 ``DetectionEngine.on_book_changed``, which evaluates the 10 ordered pairs involving it.
@@ -43,11 +43,11 @@ CONFIG = ROOT / "config" / "config.yaml"
 FEES = ROOT / "config" / "fees.yaml"
 # symbol: (mid price, price tick, amount step), close to the real markets.
 MARKETS = {
-    "BTC/USDT": (Decimal(90_000), Decimal("0.01"), Decimal("0.00001")),
-    "ETH/USDT": (Decimal(3_000), Decimal("0.01"), Decimal("0.0001")),
-    "SOL/USDT": (Decimal(140), Decimal("0.01"), Decimal("0.001")),
+    "BTC/USDC": (Decimal(90_000), Decimal("0.01"), Decimal("0.00001")),
+    "ETH/USDC": (Decimal(3_000), Decimal("0.01"), Decimal("0.0001")),
+    "SOL/USDC": (Decimal(140), Decimal("0.01"), Decimal("0.001")),
 }
-LEVEL_NOTIONAL_USDT = Decimal(2_500)  # per level: 5000 USDT takes 2 levels, 50000 takes 20
+LEVEL_NOTIONAL_USDC = Decimal(2_500)  # per level: 5000 USDC takes 2 levels, 50000 takes 20
 
 
 class NullSink:
@@ -63,7 +63,7 @@ def make_book(
 ) -> OrderBook:
     mid, tick, step = MARKETS[symbol]
     mid = mid * (1 + Decimal(offset_bps + rng.uniform(-1, 1)) / 10_000)
-    amount = (LEVEL_NOTIONAL_USDT / mid).quantize(step)
+    amount = (LEVEL_NOTIONAL_USDC / mid).quantize(step)
     half_spread = max(tick, (mid / 20_000).quantize(tick))  # 0.5 bps
     bid0, ask0 = (mid - half_spread).quantize(tick), (mid + half_spread).quantize(tick)
     return OrderBook(
@@ -97,7 +97,7 @@ def run(scenario: str, updates: int, levels: int, seed: int) -> list[int]:
             price_precision=tick,
             amount_precision=step,
             min_amount=step,
-            min_cost_usdt=Decimal(5),
+            min_cost_usdc=Decimal(5),
         )
         for exchange in exchanges
         for symbol, (_, tick, step) in MARKETS.items()

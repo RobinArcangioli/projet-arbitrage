@@ -22,16 +22,16 @@ def fill_amount(levels: Sequence[BookLevel], amount: Decimal) -> Fill | None:
         notional += take * level.price
         remaining -= take
         if remaining == _ZERO:
-            return Fill(amount=amount, notional_usdt=notional, levels=used)
+            return Fill(amount=amount, notional_usdc=notional, levels=used)
     return None
 
 
-def amount_for_notional(levels: Sequence[BookLevel], notional_usdt: Decimal) -> Decimal | None:
-    """Base amount that ``notional_usdt`` (before fees) buys or sells on ``levels``;
+def amount_for_notional(levels: Sequence[BookLevel], notional_usdc: Decimal) -> Decimal | None:
+    """Base amount that ``notional_usdc`` (before fees) buys or sells on ``levels``;
     ``None`` if the levels are worth less than that."""
-    if notional_usdt <= _ZERO:
-        raise ValueError(f"notional must be positive, got {notional_usdt}")
-    remaining = notional_usdt
+    if notional_usdc <= _ZERO:
+        raise ValueError(f"notional must be positive, got {notional_usdc}")
+    remaining = notional_usdc
     amount = _ZERO
     for level in levels:
         level_notional = level.price * level.amount

@@ -31,8 +31,8 @@ from tests.helpers import TEST_FRESHNESS, FakeTelegram, FakeTime, drain, make_bo
 from tests.unit.test_health import StaticConnector
 from tests.unit.test_telegram import sample_evaluation
 
-KEY = OpportunityKey(symbol="BTC/USDT", buy_exchange="binance", sell_exchange="okx")
-OTHER = OpportunityKey(symbol="ETH/USDT", buy_exchange="mexc", sell_exchange="bybit")
+KEY = OpportunityKey(symbol="BTC/USDC", buy_exchange="binance", sell_exchange="okx")
+OTHER = OpportunityKey(symbol="ETH/USDC", buy_exchange="mexc", sell_exchange="bybit")
 
 
 def _sender(
@@ -146,8 +146,8 @@ def _opened(key: OpportunityKey) -> OpportunityOpened:
     return OpportunityOpened(
         key=key,
         threshold_bps=Decimal(10),
-        min_net_profit_usdt=Decimal(5),
-        reference_size_usdt=Decimal(5000),
+        min_net_profit_usdc=Decimal(5),
+        reference_size_usdc=Decimal(5000),
         started_utc_ns=0,
         opened_utc_ns=0,
         evaluation=sample_evaluation(),
@@ -160,8 +160,8 @@ def _closed(
     return OpportunityClosed(
         key=key,
         threshold_bps=Decimal(10),
-        min_net_profit_usdt=Decimal(5),
-        reference_size_usdt=Decimal(5000),
+        min_net_profit_usdc=Decimal(5),
+        reference_size_usdc=Decimal(5000),
         started_utc_ns=0,
         ended_utc_ns=0,
         duration_ms=500.0,
@@ -256,8 +256,8 @@ class SystemSetup:
         self.api = FakeTelegram()
         self.sender = _sender(self.time, self.api)
         self.store = BookStore(self.time.clock, TEST_FRESHNESS)
-        self.binance = SwitchableConnector("binance", ["BTC/USDT", "ETH/USDT"])
-        self.okx = SwitchableConnector("okx", ["BTC/USDT"])
+        self.binance = SwitchableConnector("binance", ["BTC/USDC", "ETH/USDC"])
+        self.okx = SwitchableConnector("okx", ["BTC/USDC"])
         for connector in (self.binance, self.okx):
             for symbol in connector.symbols:
                 self.store.register(connector.exchange, symbol)
@@ -288,7 +288,7 @@ class SystemSetup:
         )
 
     def feed_all_valid(self) -> None:
-        for exchange, symbol in (("binance", "BTC/USDT"), ("okx", "BTC/USDT")):
+        for exchange, symbol in (("binance", "BTC/USDC"), ("okx", "BTC/USDC")):
             self.feed(exchange, symbol)
 
     def check_at(self, seconds: float) -> list[str]:
@@ -300,21 +300,21 @@ async def test_exchange_outage_alert_and_recovery() -> None:
     s = SystemSetup()
     s.okx.state = ConnectorState.BACKOFF
     s.okx.last_error = "NetworkError: connection reset"
-    s.feed("binance", "ETH/USDT")
-    s.store.invalidate("okx", "BTC/USDT", InvalidationReason.DISCONNECTED)
+    s.feed("binance", "ETH/USDC")
+    s.store.invalidate("okx", "BTC/USDC", InvalidationReason.DISCONNECTED)
     for seconds in (0, 10, 29.9):
         s.feed_all_valid()
-        s.feed("binance", "ETH/USDT")
+        s.feed("binance", "ETH/USDC")
         assert s.check_at(seconds) == []
-    s.feed("binance", "BTC/USDT")
-    s.feed("binance", "ETH/USDT")
+    s.feed("binance", "BTC/USDC")
+    s.feed("binance", "ETH/USDC")
     assert s.check_at(30) == ["ExchangeDown"]
-    s.feed("binance", "BTC/USDT")
-    s.feed("binance", "ETH/USDT")
+    s.feed("binance", "BTC/USDC")
+    s.feed("binance", "ETH/USDC")
     assert s.check_at(70) == []  # its book is covered by the exchange alert
     s.okx.state = ConnectorState.CONNECTED
     s.feed_all_valid()
-    s.feed("binance", "ETH/USDT")
+    s.feed("binance", "ETH/USDC")
     assert s.check_at(75) == ["ExchangeUp"]
     await drain(s.sender)
     assert s.api.sent == [
@@ -327,22 +327,22 @@ async def test_exchange_outage_alert_and_recovery() -> None:
 async def test_prolonged_unusable_book_alert_and_recovery_in_one_message() -> None:
     s = SystemSetup()
     s.feed_all_valid()
-    s.store.invalidate("binance", "ETH/USDT", InvalidationReason.SEQUENCE_GAP)
+    s.store.invalidate("binance", "ETH/USDC", InvalidationReason.SEQUENCE_GAP)
     assert s.check_at(0) == []
     s.feed_all_valid()
     assert s.check_at(59) == []
     s.feed_all_valid()
     assert s.check_at(60) == ["BookUnusable"]
     s.feed_all_valid()
-    s.feed("binance", "ETH/USDT")
+    s.feed("binance", "ETH/USDC")
     s.okx.state = ConnectorState.CONNECTING  # changes found by one check: one message
     assert s.check_at(61) == ["BookUsable"]
     assert s.check_at(91) == ["ExchangeDown"]
     await drain(s.sender)
     assert s.api.sent[0] == (
-        "🟠 SYSTEM | Binance ETH/USDT book unusable for 1 min 00 s (sequence_gap): excluded"
+        "🟠 SYSTEM | Binance ETH/USDC book unusable for 1 min 00 s (sequence_gap): excluded"
     )
-    assert s.api.sent[1] == "🟢 SYSTEM | Binance ETH/USDT book usable again after 1 min 01 s"
+    assert s.api.sent[1] == "🟢 SYSTEM | Binance ETH/USDC book usable again after 1 min 01 s"
 
 
 async def test_changes_found_together_are_sent_as_one_message() -> None:
@@ -362,7 +362,7 @@ async def test_changes_found_together_are_sent_as_one_message() -> None:
 async def test_stale_book_is_reported_as_stale() -> None:
     s = SystemSetup()
     s.feed_all_valid()
-    s.feed("binance", "ETH/USDT")
+    s.feed("binance", "ETH/USDC")
     assert s.check_at(1) == []  # 1 s old: still fresh (max_age_ms 1500)
     # BTC keeps updating; ETH stays unchanged and no connection-alive mark arrives, so it
     # is stale from 1.5 s. The outage starts at the first check that sees it (2 s).
@@ -373,13 +373,13 @@ async def test_stale_book_is_reported_as_stale() -> None:
     assert s.check_at(62) == ["BookUnusable"]
     await drain(s.sender)
     assert s.api.sent == [
-        "🟠 SYSTEM | Binance ETH/USDT book unusable for 1 min 00 s (stale): excluded"
+        "🟠 SYSTEM | Binance ETH/USDC book unusable for 1 min 00 s (stale): excluded"
     ]
 
 
 async def test_market_not_listed_is_never_reported() -> None:
     s = SystemSetup()
-    s.store.invalidate("binance", "ETH/USDT", InvalidationReason.NOT_LISTED)
+    s.store.invalidate("binance", "ETH/USDC", InvalidationReason.NOT_LISTED)
     for seconds in (0, 61, 3600):
         s.check_at(seconds)  # move the clock, then keep the listed books fresh
         s.feed_all_valid()
@@ -391,15 +391,15 @@ async def test_market_not_listed_is_never_reported() -> None:
 async def test_books_of_a_late_stream_are_reported_as_late() -> None:
     s = SystemSetup()
     for seconds in (0, 30, 59.9, 60):
-        s.feed("okx", "BTC/USDT")
-        s.feed("binance", "BTC/USDT", lag_ms=4000)  # received 4 s after the exchange event
-        s.feed("binance", "ETH/USDT")  # no timestamp, but on the same late connection
+        s.feed("okx", "BTC/USDC")
+        s.feed("binance", "BTC/USDC", lag_ms=4000)  # received 4 s after the exchange event
+        s.feed("binance", "ETH/USDC")  # no timestamp, but on the same late connection
         assert s.check_at(seconds) == ([] if seconds < 60 else ["BookUnusable"] * 2)
     await drain(s.sender)
     [message] = s.api.sent
     assert message.splitlines() == [
-        "🟠 SYSTEM | Binance BTC/USDT book unusable for 1 min 00 s (stream late): excluded",
-        "🟠 SYSTEM | Binance ETH/USDT book unusable for 1 min 00 s (stream late): excluded",
+        "🟠 SYSTEM | Binance BTC/USDC book unusable for 1 min 00 s (stream late): excluded",
+        "🟠 SYSTEM | Binance ETH/USDC book unusable for 1 min 00 s (stream late): excluded",
     ]
 
 

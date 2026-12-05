@@ -27,6 +27,13 @@ EXCHANGE_NAMES = {
     "mexc": "MEXC",
     "bitfinex": "Bitfinex",
     "kucoin": "KuCoin",
+    "bitstamp": "Bitstamp",
+    "kraken": "Kraken",
+    "coinbase": "Coinbase",
+    "whitebit": "WhiteBIT",
+    "bullish": "Bullish",
+    "gateeu": "Gate EU",
+    "bybiteu": "Bybit EU",
 }
 _LIMITS = {
     SizeLimit.PROFITABILITY: "profitability",
@@ -53,12 +60,12 @@ def opportunity_opened(event: OpportunityOpened, *, not_alerted_in_cooldown: int
     else:
         max_line = (
             f"Max profitable size: {_amount(max_size.amount)} {asset}"
-            f" = {_usdt(max_size.economics.net_profit_usdt)} net"
+            f" = {_usdc(max_size.economics.net_profit_usdc)} net"
             f" (limited by {_LIMITS[max_size.limited_by]})"
         )
     lines = [
         f"🟢 ARB OPEN {asset} | net {_pct(ref.net_bps)}"
-        f" | {_usdt(ref.net_profit_usdt)} on {_size(event.reference_size_usdt)} USDT"
+        f" | {_usdc(ref.net_profit_usdc)} on {_size(event.reference_size_usdc)} USDC"
         " (reference size)",
         f"BUY   {buy:<{width}}  {key.symbol}  VWAP {_price(ref.buy.vwap)}"
         f"  (taker {_rate(ref.buy_fee_rate)})",
@@ -68,7 +75,7 @@ def opportunity_opened(event: OpportunityOpened, *, not_alerted_in_cooldown: int
         f" | Rebalancing {_cost(ref.rebalancing_bps)}",
         f"{max_line} | Book age: {evaluation.buy_book_age_ms:.0f} ms"
         f" / {evaluation.sell_book_age_ms:.0f} ms",
-        f"Requires: USDT on {buy}, {asset} on {sell}",
+        f"Requires: USDC on {buy}, {asset} on {sell}",
     ]
     if not_alerted_in_cooldown:
         lines.append(
@@ -163,8 +170,8 @@ def service_started(
     exchanges: Sequence[str],
     assets: Sequence[str],
     threshold_bps: Decimal,
-    min_net_profit_usdt: Decimal,
-    reference_size_usdt: Decimal,
+    min_net_profit_usdc: Decimal,
+    reference_size_usdc: Decimal,
     min_persistence_ms: int,
     cooldown_s: int,
     fees_to_verify: Sequence[str],
@@ -172,9 +179,9 @@ def service_started(
     lines = [
         "▶️ SYSTEM | Arbitrage monitor started (alert only: no order is ever sent)",
         f"Revision {revision} | {', '.join(exchange_name(e) for e in exchanges)}"
-        f" | {', '.join(assets)} vs USDT",
-        f"Alerts: net ≥ {_pct(threshold_bps, signed=False)} and ≥ {_size(min_net_profit_usdt)}"
-        f" USDT on {_size(reference_size_usdt)} USDT, lasting ≥ {min_persistence_ms} ms"
+        f" | {', '.join(assets)} vs USDC",
+        f"Alerts: net ≥ {_pct(threshold_bps, signed=False)} and ≥ {_size(min_net_profit_usdc)}"
+        f" USDC on {_size(reference_size_usdc)} USDC, lasting ≥ {min_persistence_ms} ms"
         f" | cooldown {cooldown_s} s",
     ]
     if fees_to_verify:
@@ -228,9 +235,9 @@ def _rate(rate: Decimal) -> str:
     return f"{rate * 100:.2f}%"
 
 
-def _usdt(value: Decimal) -> str:
+def _usdc(value: Decimal) -> str:
     sign = "+" if value >= 0 else MINUS
-    return f"{sign}{abs(value):,.2f} USDT"
+    return f"{sign}{abs(value):,.2f} USDC"
 
 
 def _size(value: Decimal) -> str:

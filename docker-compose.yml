@@ -22,6 +22,9 @@ services:
     environment:
       TZ: UTC
       ARB_CONFIG_PATH: /app/config/config.yaml
+      # Server name (servers/<name>.env): selects the exchanges tagged with it and the label
+      # of its Telegram messages (docs/DECISIONS.md D29). Set by scripts/remote.sh.
+      ARB_SERVER: ${ARB_SERVER:-}
       # Only the engine's own secrets (not Grafana's). The engine refuses to start without
       # them, with an explicit message.
       TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}

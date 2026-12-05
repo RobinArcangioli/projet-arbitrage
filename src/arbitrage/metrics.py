@@ -6,6 +6,7 @@ create independent instances.
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Iterator
 from decimal import Decimal
 
@@ -44,6 +45,15 @@ _ENGINE_BUCKETS_S = (
     0.00005, 0.0001, 0.0002, 0.0003, 0.0004, 0.0005, 0.00075, 0.001, 0.0015, 0.002,
     0.003, 0.005, 0.01, 0.025,
 )  # fmt: skip
+
+# Delay of a timer wakeup of the event loop beyond its due time: how long a message that
+# has arrived may wait before the engine reads it, because the process is busy. This delay
+# is part of the measured exchange latency (``arb_exchange_latency_seconds``).
+_LOOP_DELAY_BUCKETS_S = (
+    0.001, 0.002, 0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1.0, 2.0, 5.0,
+)  # fmt: skip
+# Period of the event loop delay measurement.
+LOOP_DELAY_INTERVAL_S = 0.25
 
 # Invalidations that are not resynchronisations: shutdown, and markets the exchange does
 # not offer (not listed, inactive).
@@ -101,6 +111,12 @@ class Metrics:
             "arb_engine_update_seconds",
             "Detection engine time to process one book update.",
             buckets=_ENGINE_BUCKETS_S,
+            registry=r,
+        )
+        self.event_loop_delay = Histogram(
+            "arb_event_loop_delay_seconds",
+            "Delay of an event loop timer beyond its due time (process too busy).",
+            buckets=_LOOP_DELAY_BUCKETS_S,
             registry=r,
         )
         self.engine_errors = Counter(
@@ -171,6 +187,19 @@ class Metrics:
 
     def observe_engine_update(self, seconds: float) -> None:
         self.engine_update.observe(seconds)
+
+    async def watch_event_loop(self, interval_s: float = LOOP_DELAY_INTERVAL_S) -> None:
+        """Measure, until cancelled, how late the event loop wakes a timer.
+
+        The engine reads every exchange connection on one event loop: while it is busy, a
+        received frame waits. The wakeup delay of a periodic sleep measures that wait
+        (``loop.time()`` is the clock of the loop's timers).
+        """
+        loop = asyncio.get_running_loop()
+        while True:
+            due = loop.time() + interval_s
+            await asyncio.sleep(interval_s)
+            self.event_loop_delay.observe(max(0.0, loop.time() - due))
 
     def set_net_spread(self, key: OpportunityKey, net_bps: Decimal | None) -> None:
         child = self._spread_children.get(key)

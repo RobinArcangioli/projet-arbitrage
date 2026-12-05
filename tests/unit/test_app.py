@@ -61,6 +61,27 @@ def _settings(config: AppConfig) -> Settings:
     )
 
 
+async def test_server_label_heads_every_telegram_message() -> None:
+    # Each server alerts on its own exchanges, its name first (docs/DECISIONS.md D29).
+    config = make_config(
+        servers={"ovh": "Strasbourg"},
+        exchanges={"binance": {"enabled": True, "server": "ovh"}},
+        server="ovh",
+    )
+    telegram = FakeTelegram()
+    app = Application(_settings(config), telegram_api=telegram, database=unreachable_database)
+    await app.telegram_api.send_message("▶️ SYSTEM | started")
+    assert telegram.sent == ["[Strasbourg] ▶️ SYSTEM | started"]
+
+
+async def test_no_label_without_a_server() -> None:
+    telegram = FakeTelegram()
+    app = Application(
+        _settings(make_config()), telegram_api=telegram, database=unreachable_database
+    )
+    assert app.telegram_api is telegram
+
+
 async def test_application_lifecycle() -> None:
     port = _free_port()
     config = make_config(http={"host": "127.0.0.1", "port": port})
@@ -88,7 +109,7 @@ async def test_application_lifecycle() -> None:
                     break
             except aiohttp.ClientConnectionError:
                 await asyncio.sleep(0.01)
-    assert body["exchanges"]["binance"]["books"].keys() == {"BTC/USDT", "ETH/USDT", "SOL/USDT"}
+    assert body["exchanges"]["binance"]["books"].keys() == {"BTC/USDC", "ETH/USDC", "SOL/USDC"}
     assert body["telegram"]["queued"] <= 1
     assert body["storage"]["connected"] is False
     assert created[0].started
@@ -155,7 +176,7 @@ async def test_books_flow_to_the_engine_and_opportunities_close_at_shutdown() ->
     stop = asyncio.Event()
     run = asyncio.create_task(app.run(stop))
     await wait_until(lambda: len(recorder.opened) == 1)
-    key = OpportunityKey(symbol="BTC/USDT", buy_exchange="binance", sell_exchange="okx")
+    key = OpportunityKey(symbol="BTC/USDC", buy_exchange="binance", sell_exchange="okx")
     assert recorder.opened[0].key == key
 
     stop.set()
@@ -186,7 +207,7 @@ def test_every_enabled_exchange_gets_a_connector() -> None:
     config = make_config(exchanges={exchange: {"enabled": True} for exchange in allowed})
     connectors = build_connectors(config, sink=RecordingSink(), clock=SystemClock())
     assert [c.exchange for c in connectors] == allowed
-    assert all(c.symbols == ("BTC/USDT", "ETH/USDT", "SOL/USDT") for c in connectors)
+    assert all(c.symbols == ("BTC/USDC", "ETH/USDC", "SOL/USDC") for c in connectors)
 
 
 def test_main_exits_with_code_2_on_invalid_config(

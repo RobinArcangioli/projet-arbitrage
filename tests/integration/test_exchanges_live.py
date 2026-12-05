@@ -1,6 +1,8 @@
-"""Live tests against the public market data of every exchange that can be enabled
-(network required; excluded exchanges are not contacted). Excluded from ``make test``;
-run with ``make test-live`` (or ``make vps-test-live`` from the test server)."""
+"""Live tests against the public market data of every exchange enabled in the shipped
+configuration, for the server named by ARB_SERVER (every server when it is not set;
+network required; excluded and suspended exchanges are not contacted). Excluded from
+``make test``; run with ``make test-live`` (or ``make vps-test-live`` from the test
+server)."""
 
 from __future__ import annotations
 
@@ -12,7 +14,7 @@ from typing import Any
 import pytest
 
 from arbitrage.clock import SystemClock
-from arbitrage.config import EXCLUDED_EXCHANGES, ConnectorSection, ExchangeId, load_config
+from arbitrage.config import ConnectorSection, ExchangeId, load_config
 from arbitrage.connectors.ccxt_connector import CcxtConnector, make_ccxt_factory
 from arbitrage.connectors.exchanges import PROFILES, ExchangeProfile
 from arbitrage.models import ConnectorEventKind, InvalidationReason
@@ -20,21 +22,41 @@ from tests.helpers import SHIPPED_CONFIG, RecordingSink, wait_until
 
 pytestmark = pytest.mark.live
 
+CONFIG = load_config(SHIPPED_CONFIG)
 # Every monitored market of the shipped configuration.
-SYMBOLS = tuple(load_config(SHIPPED_CONFIG).symbols)
-# Markets that an exchange does not list (checked on 2026-11-26): not monitored there
-# (docs/DECISIONS.md D21). The test fails when this changes, so that the README is updated.
-NOT_LISTED = {ExchangeId.BYBIT: {"TAO/USDT"}}
+SYMBOLS = tuple(CONFIG.symbols)
+# Markets that an exchange does not list (checked on 2026-12-04, Bullish, Gate EU and Bybit
+# EU on 2026-12-05), or that the configuration skips there (exchanges.<id>.skip_assets, D31): not
+# monitored there (docs/DECISIONS.md D21). The test fails when this changes, so that the
+# README is updated.
+NOT_LISTED = {
+    ExchangeId.BULLISH: {f"{asset}/USDC" for asset in ("BNB", "TAO", "ADA", "ARB", "LINK", "NEAR")},
+    ExchangeId.BYBIT: {"TAO/USDC"},
+    ExchangeId.BYBITEU: {"TAO/USDC"},
+    ExchangeId.BITSTAMP: {
+        f"{asset}/USDC"
+        for asset in ("BNB", "TRX", "LINK", "TAO", "SUI", "NEAR", "ADA", "AVAX", "ARB")
+    },
+    ExchangeId.KRAKEN: {f"{asset}/USDC" for asset in ("TRX", "TAO", "SUI", "NEAR", "ARB")},
+    ExchangeId.COINBASE: {"TRX/USDC"},
+}
 # Native ids the unified symbols must resolve to (symbol normalisation).
 BTC_MARKET_IDS = {
-    ExchangeId.BINANCE: "BTCUSDT",
-    ExchangeId.OKX: "BTC-USDT",
-    ExchangeId.BYBIT: "BTCUSDT",
-    ExchangeId.PHEMEX: "sBTCUSDT",
-    ExchangeId.MEXC: "BTCUSDT",
-    ExchangeId.KUCOIN: "BTC-USDT",
+    ExchangeId.BINANCE: "BTCUSDC",
+    ExchangeId.OKX: "BTC-USDC",
+    ExchangeId.BYBIT: "BTCUSDC",
+    ExchangeId.PHEMEX: "sBTCUSDC",
+    ExchangeId.MEXC: "BTCUSDC",
+    ExchangeId.KUCOIN: "BTC-USDC",
+    ExchangeId.BITSTAMP: "btcusdc",
+    ExchangeId.KRAKEN: "XBTUSDC",
+    ExchangeId.COINBASE: "BTC-USDC",
+    ExchangeId.WHITEBIT: "BTC_USDC",
+    ExchangeId.BULLISH: "BTCUSDC",
+    ExchangeId.GATEEU: "BTC_USDC",
+    ExchangeId.BYBITEU: "BTCUSDC",
 }
-ENABLED_PROFILES = [p for p in PROFILES.values() if p.exchange not in EXCLUDED_EXCHANGES]
+ENABLED_PROFILES = [PROFILES[exchange] for exchange in CONFIG.enabled_exchanges]
 
 
 def _connector(profile: ExchangeProfile, sink: RecordingSink) -> CcxtConnector:
@@ -51,6 +73,8 @@ def _connector(profile: ExchangeProfile, sink: RecordingSink) -> CcxtConnector:
         watch_limit=profile.watch_limit,
         gap_recovery=profile.gap_recovery,
         guard=profile.guard,
+        crossed_book_self_corrects=profile.crossed_book_self_corrects,
+        skipped_symbols=CONFIG.skipped_symbols(profile.exchange),
     )
 
 
@@ -79,7 +103,7 @@ async def test_books_are_received_and_consistent(profile: ExchangeProfile) -> No
     assert {e.symbol for e in unavailable} == NOT_LISTED.get(profile.exchange, set())
     assert {m.symbol for m in sink.markets} == _listed(profile.exchange)
 
-    assert {m.symbol: m.market_id for m in sink.markets}["BTC/USDT"] == BTC_MARKET_IDS[
+    assert {m.symbol: m.market_id for m in sink.markets}["BTC/USDC"] == BTC_MARKET_IDS[
         profile.exchange
     ]
     # MEXC publishes "min order quantity" (baseSizePrecision) 0 for some markets (SUI, ARB
@@ -99,10 +123,12 @@ async def test_books_are_received_and_consistent(profile: ExchangeProfile) -> No
             # from a REST snapshot without event time.
             assert book.exchange_ts_ms is not None
     assert sink.raw, "raw frames should have been tapped"
+    # A crossed book that the exchange documents as transient (Bitstamp) is not a problem.
+    transient = {InvalidationReason.CROSSED_BOOK} if profile.crossed_book_self_corrects else set()
     problems = [
         e
         for e in sink.events
-        if e.kind is ConnectorEventKind.RESYNC
+        if (e.kind is ConnectorEventKind.RESYNC and e.reason not in transient)
         or (
             e.kind is ConnectorEventKind.DISCONNECTED and e.reason is not InvalidationReason.STOPPED
         )

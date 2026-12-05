@@ -1,9 +1,9 @@
 """Detection engine: pairs, events, book validity, failures, shutdown and metrics.
 
-Books are one level of 1000 units at prices near 100, so the reference size (5000 USDT)
+Books are one level of 1000 units at prices near 100, so the reference size (5000 USDC)
 buys 50 units. With 0.1 % taker fees and 2 bps of rebalancing, buying at 100 on Binance
-and selling at 101 on OKX nets ``50*101*0.999 - 5000*1.001*1.0002 = 38.949`` USDT, that is
-77.82 bps of 5005 USDT. Thresholds: 10 bps and 5 USDT, persistence 300 ms, grace 200 ms.
+and selling at 101 on OKX nets ``50*101*0.999 - 5000*1.001*1.0002 = 38.949`` USDC, that is
+77.82 bps of 5005 USDC. Thresholds: 10 bps and 5 USDC, persistence 300 ms, grace 200 ms.
 """
 
 from __future__ import annotations
@@ -45,7 +45,7 @@ from tests.helpers import (
 D = Decimal
 MS = 1_000_000
 T0_UTC_NS = 1_700_000_000_000 * MS
-BTC = "BTC/USDT"
+BTC = "BTC/USDC"
 KEY = OpportunityKey(symbol=BTC, buy_exchange="binance", sell_exchange="okx")
 REVERSE = OpportunityKey(symbol=BTC, buy_exchange="okx", sell_exchange="binance")
 NET_BPS = D("38.949") / D("5005") * 10_000
@@ -145,7 +145,7 @@ def utc(ms: int) -> int:
 
 
 def test_every_ordered_pair_is_tracked() -> None:
-    env = Env(exchanges=("binance", "okx", "bybit"), symbols=(BTC, "ETH/USDT"))
+    env = Env(exchanges=("binance", "okx", "bybit"), symbols=(BTC, "ETH/USDC"))
     assert len(env.engine.pairs) == 2 * 3 * 2  # symbols x ordered pairs of exchanges
     assert KEY in env.engine.pairs
     assert REVERSE in env.engine.pairs
@@ -156,8 +156,8 @@ def test_every_ordered_pair_is_tracked() -> None:
 
 def test_only_the_pairs_of_the_changed_book_are_evaluated() -> None:
     fees = CountingFees()
-    env = Env(exchanges=("binance", "okx", "bybit"), symbols=(BTC, "ETH/USDT"), fees=fees)
-    for symbol in (BTC, "ETH/USDT"):
+    env = Env(exchanges=("binance", "okx", "bybit"), symbols=(BTC, "ETH/USDC"), fees=fees)
+    for symbol in (BTC, "ETH/USDC"):
         for exchange in ("binance", "okx", "bybit"):
             env.book(exchange, "99.9", "100", symbol=symbol)
     fees.calls.clear()
@@ -175,7 +175,7 @@ def test_opportunity_opens_after_persistence_and_closes_with_range_and_duration(
     evaluation = env.engine.evaluation(KEY)
     assert isinstance(evaluation, PairEvaluation)
     assert evaluation.net_bps == NET_BPS
-    assert evaluation.net_profit_usdt == D("38.949")
+    assert evaluation.net_profit_usdc == D("38.949")
     assert evaluation.reference.amount == D(50)
     assert env.engine.state(KEY) is TrackerState.PENDING
     reverse = env.engine.evaluation(REVERSE)  # buy at 101.1, sell at 99.9: a loss

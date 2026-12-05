@@ -60,6 +60,8 @@ def build_connectors(
                 watch_limit=profile.watch_limit,
                 gap_recovery=profile.gap_recovery,
                 guard=profile.guard,
+                crossed_book_self_corrects=profile.crossed_book_self_corrects,
+                skipped_symbols=config.skipped_symbols(exchange_id),
                 sleep=sleep(exchange_id.value) if sleep is not None else asyncio.sleep,
             )
         )

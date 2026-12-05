@@ -12,7 +12,7 @@ def _convert(raw: dict[str, object], depth: int = 20) -> object:
     return book_from_ccxt(
         raw,
         exchange="binance",
-        symbol="BTC/USDT",
+        symbol="BTC/USDC",
         depth=depth,
         received_mono_ns=5,
         received_utc_ns=7,
@@ -52,7 +52,7 @@ def test_conversion_keeps_order_metadata_and_truncates_depth() -> None:
     book = book_from_ccxt(
         raw,
         exchange="binance",
-        symbol="BTC/USDT",
+        symbol="BTC/USDC",
         depth=2,
         received_mono_ns=5,
         received_utc_ns=7,
@@ -68,7 +68,7 @@ def test_conversion_keeps_order_metadata_and_truncates_depth() -> None:
 def test_levels_with_extra_fields_are_accepted() -> None:
     raw = {"bids": [[100.0, 1.0, 3]], "asks": [[101.0, 1.0, 1]], "timestamp": None}
     book = book_from_ccxt(
-        raw, exchange="x", symbol="BTC/USDT", depth=5, received_mono_ns=0, received_utc_ns=0
+        raw, exchange="x", symbol="BTC/USDC", depth=5, received_mono_ns=0, received_utc_ns=0
     )
     assert book.exchange_ts_ms is None
     assert book.sequence is None
@@ -78,7 +78,7 @@ def test_empty_sides_are_accepted() -> None:
     book = book_from_ccxt(
         ccxt_book([], []),
         exchange="x",
-        symbol="BTC/USDT",
+        symbol="BTC/USDC",
         depth=5,
         received_mono_ns=0,
         received_utc_ns=0,

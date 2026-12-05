@@ -24,7 +24,8 @@ exchange.py``):
   ``publicPostBulletPublic`` in ``ccxt/pro/kucoin.py``: ``negotiate_helper``; ccxt points
   that camelCase alias at the snake_case method): the recorded result, so that ccxt
   builds the address the frames were recorded with;
-* ``close()``: closes the replay clients, no network.
+* ``close()``: closes the replay clients, no network;
+* ``_arb_pace_subscription()`` (``fixes.CoinbaseSpotFixes``): no real-time pause.
 """
 
 from __future__ import annotations
@@ -142,6 +143,11 @@ class ReplayMixin:
 
     async def public_post_bullet_public(self, params: Any = None) -> Any:
         return await self._replay_source().token()
+
+    async def _arb_pace_subscription(self) -> None:
+        # fixes.CoinbaseSpotFixes spaces subscriptions in real time; the recording already
+        # holds the frames in the order that pacing gave, on the replay clock.
+        return None
 
     async def close(self, clean_instance_data: bool = False) -> None:
         exchange: Any = self

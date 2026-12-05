@@ -40,7 +40,7 @@ RUN_S = 30
 async def test_opportunities_open_and_close_on_live_books() -> None:
     config = load_config(SHIPPED_CONFIG)
     detection = config.detection.model_copy(
-        update={"min_net_profit_bps": THRESHOLD_BPS, "min_net_profit_usdt": Decimal(-1000)}
+        update={"min_net_profit_bps": THRESHOLD_BPS, "min_net_profit_usdc": Decimal(-1000)}
     )
     config = config.model_copy(
         update={

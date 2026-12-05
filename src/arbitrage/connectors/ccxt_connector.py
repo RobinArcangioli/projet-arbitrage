@@ -9,8 +9,10 @@ update sequence / checksum where it implements a check for the exchange. This cl
 * recovery from a sequence gap or checksum error reported by ccxt, either for that book
   only or by restarting the session (``GapRecovery``, per exchange);
 * sequence checks ccxt lacks for some exchanges (``SequenceGuard``);
-* detection of crossed or malformed books, of a silent exchange (no message at all within
-  ``silence_timeout_s``) and of a silent book (no update within ``book_silence_timeout_s``);
+* detection of crossed or malformed books (a crossed book the exchange documents as
+  transient only invalidates the book until its next message), of a silent exchange (no
+  message at all within ``silence_timeout_s``) and of a silent book (no update within
+  ``book_silence_timeout_s``);
 * session restarts with exponential backoff and jitter on connection-level failures.
 
 A *session* is one ccxt exchange instance with all its WebSocket connections. Any
@@ -151,6 +153,8 @@ class CcxtConnector(MarketDataConnector):
         watch_limit: int | None = None,
         gap_recovery: GapRecovery = GapRecovery.SESSION,
         guard: GuardFactory | None = None,
+        crossed_book_self_corrects: bool = False,
+        skipped_symbols: Sequence[str] = (),
         backoff: ExponentialBackoff | None = None,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     ) -> None:
@@ -158,6 +162,9 @@ class CcxtConnector(MarketDataConnector):
             raise ValueError("a connector needs at least one symbol")
         self._exchange = exchange
         self._symbols = tuple(symbols)
+        # Listed by the exchange but not monitored there (exchanges.<id>.skip_assets, D31):
+        # treated as not listed (D21).
+        self._skipped = frozenset(skipped_symbols)
         self._depth = depth
         self._settings = settings
         self._factory = factory
@@ -166,6 +173,7 @@ class CcxtConnector(MarketDataConnector):
         self._watch_limit = watch_limit
         self._gap_recovery = gap_recovery
         self._guard_factory = guard
+        self._crossed_book_self_corrects = crossed_book_self_corrects
         self._backoff = backoff or ExponentialBackoff(
             settings.reconnect_initial_delay_s, settings.reconnect_max_delay_s
         )
@@ -344,6 +352,11 @@ class CcxtConnector(MarketDataConnector):
         not_listed: set[str] = set()
         for symbol in self._symbols:
             try:
+                if symbol in self._skipped:
+                    raise MarketNotListedError(
+                        f"{symbol} is not monitored on {self._exchange}"
+                        f" (exchanges.{self._exchange}.skip_assets)"
+                    )
                 spec = market_spec_from_ccxt(
                     exchange=self._exchange,
                     symbol=symbol,
@@ -441,7 +454,11 @@ class CcxtConnector(MarketDataConnector):
                     book.asks[0].price
                 )
                 self._resync(symbol, InvalidationReason.CROSSED_BOOK, detail)
-                raise _SessionRestart(InvalidationReason.CROSSED_BOOK, detail)
+                if not self._crossed_book_self_corrects or self._too_many_resyncs(symbol):
+                    raise _SessionRestart(InvalidationReason.CROSSED_BOOK, detail)
+                # The exchange documents such a state as transient: the book stays
+                # invalid until its next message replaces it (ExchangeProfile).
+                continue
 
             if self._restart is not None:  # a gap was seen in a frame ccxt just applied
                 raise self._restart

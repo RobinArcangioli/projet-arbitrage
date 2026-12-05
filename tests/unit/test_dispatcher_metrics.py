@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import asyncio
+import time
 from decimal import Decimal
 
 from arbitrage.clock import ManualClock
@@ -43,10 +45,10 @@ def test_update_feeds_store_and_metrics() -> None:
     )
     dispatcher.on_book_update(OrderBookUpdate(book=book, first_after_sync=True))
 
-    entry = store.get("binance", "BTC/USDT")
+    entry = store.get("binance", "BTC/USDC")
     assert entry is not None
     assert entry.status is BookStatus.LIVE
-    lbl = {"exchange": "binance", "symbol": "BTC/USDT"}
+    lbl = {"exchange": "binance", "symbol": "BTC/USDC"}
     assert _value(metrics, "arb_book_updates_total", **lbl) == 1
     assert _value(metrics, "arb_exchange_latency_seconds_sum", exchange="binance") == 0.12
     assert _value(metrics, "arb_book_valid", **lbl) == 1
@@ -71,12 +73,12 @@ def test_negative_latency_is_counted_not_observed() -> None:
 
 def test_invalidation_counts_resyncs_except_stop() -> None:
     _, store, metrics, dispatcher = _setup()
-    dispatcher.on_book_invalidated("binance", "BTC/USDT", InvalidationReason.SEQUENCE_GAP, "gap")
-    dispatcher.on_book_invalidated("binance", "BTC/USDT", InvalidationReason.STOPPED, None)
-    entry = store.get("binance", "BTC/USDT")
+    dispatcher.on_book_invalidated("binance", "BTC/USDC", InvalidationReason.SEQUENCE_GAP, "gap")
+    dispatcher.on_book_invalidated("binance", "BTC/USDC", InvalidationReason.STOPPED, None)
+    entry = store.get("binance", "BTC/USDC")
     assert entry is not None
     assert entry.status is BookStatus.SYNCING
-    gap = {"exchange": "binance", "symbol": "BTC/USDT", "reason": "sequence_gap"}
+    gap = {"exchange": "binance", "symbol": "BTC/USDC", "reason": "sequence_gap"}
     stopped = {**gap, "reason": "stopped"}
     assert _value(metrics, "arb_book_resyncs_total", **gap) == 1
     assert _value(metrics, "arb_book_resyncs_total", **stopped) is None
@@ -84,14 +86,14 @@ def test_invalidation_counts_resyncs_except_stop() -> None:
 
 def test_market_not_listed_is_neither_a_resync_nor_an_invalid_book() -> None:
     _, _, metrics, dispatcher = _setup()
-    dispatcher.on_book_invalidated("bybit", "TAO/USDT", InvalidationReason.NOT_LISTED, "no")
-    dispatcher.on_book_invalidated("bybit", "BTC/USDT", InvalidationReason.UNAVAILABLE, "no")
-    for symbol, reason in (("TAO/USDT", "not_listed"), ("BTC/USDT", "unavailable")):
+    dispatcher.on_book_invalidated("bybit", "TAO/USDC", InvalidationReason.NOT_LISTED, "no")
+    dispatcher.on_book_invalidated("bybit", "BTC/USDC", InvalidationReason.UNAVAILABLE, "no")
+    for symbol, reason in (("TAO/USDC", "not_listed"), ("BTC/USDC", "unavailable")):
         labels = {"exchange": "bybit", "symbol": symbol, "reason": reason}
         assert _value(metrics, "arb_book_resyncs_total", **labels) is None
     # Not monitored there: no validity series at all (an unusable market reports 0).
-    assert _value(metrics, "arb_book_valid", exchange="bybit", symbol="TAO/USDT") is None
-    assert _value(metrics, "arb_book_valid", exchange="bybit", symbol="BTC/USDT") == 0
+    assert _value(metrics, "arb_book_valid", exchange="bybit", symbol="TAO/USDC") is None
+    assert _value(metrics, "arb_book_valid", exchange="bybit", symbol="BTC/USDC") == 0
 
 
 def test_connector_events_drive_connected_gauge_and_reconnects() -> None:
@@ -137,7 +139,7 @@ def test_update_interval_is_observed_within_one_sync_only() -> None:
         book = make_book([("100", "1")], [("101", "1")], received_mono_ns=clock.monotonic_ns())
         dispatcher.on_book_update(OrderBookUpdate(book=book, first_after_sync=first))
 
-    lbl = {"exchange": "binance", "symbol": "BTC/USDT"}
+    lbl = {"exchange": "binance", "symbol": "BTC/USDC"}
     update(first=True)
     clock.advance_ms(250)
     update(first=False)
@@ -154,17 +156,17 @@ def test_markets_are_registered() -> None:
     dispatcher = MarketDataDispatcher(store, Metrics(), registry)
     spec = MarketSpec(
         exchange="bitfinex",
-        symbol="BTC/USDT",
+        symbol="BTC/USDC",
         market_id="tBTCUST",
         precision_mode=PrecisionMode.SIGNIFICANT_DIGITS,
         price_precision=Decimal(5),
         amount_precision=Decimal(8),
         min_amount=Decimal("0.00004"),
-        min_cost_usdt=None,
+        min_cost_usdc=None,
     )
     dispatcher.on_markets("bitfinex", [spec])
     dispatcher.on_markets("bitfinex", [spec])  # unchanged at the next session: kept as is
-    assert registry.get("bitfinex", "BTC/USDT") == spec
+    assert registry.get("bitfinex", "BTC/USDC") == spec
     assert len(registry) == 1
 
 
@@ -180,8 +182,28 @@ def test_listener_sees_the_store_already_updated() -> None:
     dispatcher = MarketDataDispatcher(store, metrics, listener=Listener())
     book = make_book([("100", "1")], [("101", "1")], received_mono_ns=clock.monotonic_ns())
     dispatcher.on_book_update(OrderBookUpdate(book=book, first_after_sync=True))
-    dispatcher.on_book_invalidated("binance", "BTC/USDT", InvalidationReason.SEQUENCE_GAP, None)
+    dispatcher.on_book_invalidated("binance", "BTC/USDC", InvalidationReason.SEQUENCE_GAP, None)
     assert seen == [
-        ("binance", "BTC/USDT", BookStatus.LIVE),
-        ("binance", "BTC/USDT", BookStatus.SYNCING),
+        ("binance", "BTC/USDC", BookStatus.LIVE),
+        ("binance", "BTC/USDC", BookStatus.SYNCING),
     ]
+
+
+async def test_event_loop_delay_measures_a_busy_loop() -> None:
+    metrics = Metrics()
+    watch = asyncio.create_task(metrics.watch_event_loop(interval_s=0.01))
+    await asyncio.sleep(0.015)  # the watch is sleeping, due at about 0.01 s
+    time.sleep(0.06)  # noqa: ASYNC251 -- the loop is busy: the wakeup comes about 0.05 s late
+    await asyncio.sleep(0.03)
+    watch.cancel()
+    await asyncio.gather(watch, return_exceptions=True)
+
+    count = metrics.registry.get_sample_value("arb_event_loop_delay_seconds_count")
+    total = metrics.registry.get_sample_value("arb_event_loop_delay_seconds_sum")
+    late = metrics.registry.get_sample_value("arb_event_loop_delay_seconds_bucket", {"le": "0.02"})
+    assert count is not None
+    assert total is not None
+    assert late is not None
+    assert count >= 2
+    assert total >= 0.04
+    assert late < count  # the busy wakeup is above 20 ms

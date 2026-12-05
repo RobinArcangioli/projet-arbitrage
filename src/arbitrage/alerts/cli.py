@@ -18,7 +18,7 @@ import sys
 
 from arbitrage import revision
 from arbitrage.alerts import messages
-from arbitrage.alerts.telegram import TelegramClient, TelegramError
+from arbitrage.alerts.telegram import TelegramClient, TelegramError, server_prefix
 from arbitrage.config import ConfigError, load_settings
 
 USAGE = "usage: python -m arbitrage.alerts.cli test|chat-id"
@@ -36,7 +36,8 @@ async def _send_test() -> int:
         secrets.telegram_chat_id.get_secret_value(),
     )
     try:
-        await client.send_message(messages.test_message(revision=revision()))
+        prefix = server_prefix(settings.config.server_label)
+        await client.send_message(prefix + messages.test_message(revision=revision()))
     except TelegramError as exc:
         print(f"Telegram test message NOT sent: {exc}", file=sys.stderr)
         return 1

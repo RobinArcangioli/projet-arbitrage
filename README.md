@@ -1,11 +1,19 @@
 # Cross-exchange crypto arbitrage monitor — phase 1
 
-Watches the live public order books of 13 assets against USDT (BTC, ETH, SOL, XRP, BNB,
-TRX, LINK, TAO, SUI, NEAR, ADA, AVAX, ARB) on Binance, OKX, Bybit, Phemex, MEXC and
-KuCoin. It detects inter-exchange arbitrage opportunities net of all fees, using the real
-depth of the books. Bitfinex is excluded because its books carry no timestamp
-([docs/EXCLUDED_EXCHANGES.md](docs/EXCLUDED_EXCHANGES.md)). Bybit does not list
-`TAO/USDT`, so that market is not monitored there: 77 books and 380 ordered pairs.
+Watches the live public order books of 13 assets against USDC (BTC, ETH, SOL, XRP, BNB,
+TRX, LINK, TAO, SUI, NEAR, ADA, AVAX, ARB) and detects inter-exchange arbitrage
+opportunities net of all fees, using the real depth of the books. Each exchange is tagged
+with the server that monitors it ([Servers](#servers)):
+
+- **Strasbourg** (`ovh`): exchanges authorised under MiCA: OKX, Bullish, Gate EU and
+  Bybit EU (D30 to D32). A market an exchange does not list in USDC is not monitored
+  there (`TAO/USDC` on Bybit EU), nor a market skipped in the configuration (Bullish: LINK
+  and NEAR, empty books, and ADA, inactive): 45 books and 116 ordered pairs.
+- **Singapore** (`sg`): Binance, MEXC (not authorised under MiCA in Europe, D30) and
+  Bybit.
+- **Suspended**: Phemex and KuCoin. **Excluded**
+  ([docs/EXCLUDED_EXCHANGES.md](docs/EXCLUDED_EXCHANGES.md)): Bitfinex (no timestamp),
+  Kraken and Coinbase (fees far too high), WhiteBIT (unstable stream).
 
 - Each opportunity sends a Telegram alert when it opens and when it closes.
 - Each opportunity is recorded in PostgreSQL with its range `[threshold : max]` and its
@@ -13,8 +21,9 @@ depth of the books. Bitfinex is excluded because its books carry no timestamp
 - Prometheus and Grafana show the state of the exchanges, the books, the spreads and the
   engine.
 
-**It never places orders and uses no private API key** (phase 1: alert only). USDT is the
-single reference currency: every amount is in USDT.
+**It never places orders and uses no private API key** (phase 1: alert only). USDC is the
+single reference currency: every amount is in USDC, and only identical `<asset>/USDC`
+markets are compared (D28).
 
 > Status: **phase 1 complete (milestone 6)**. Results of the end-to-end run, API limits,
 > measured latencies and assumptions: [docs/PHASE1_REPORT.md](docs/PHASE1_REPORT.md).
@@ -38,12 +47,16 @@ Contents:
 - Docker Engine (or Docker Desktop) with the Compose plugin, v2.24 or later
   (`docker compose version`).
 - 2 GB of RAM (the four containers use about 900 MB) and 8 GB of free disk. The net
-  spread history grows by about 1.7 GB a day with 13 assets; with the shipped retention
-  of 2 days it takes at most about 5.1 GB. Choose `spread_samples_retention_days` for the
-  disk available (see [Storage](#storage)).
-- 1 CPU core for the engine: it used 57 to 69 % of one core with 13 assets on the test
-  server (2 vCPUs).
-- Outbound HTTPS and WebSocket access to the six exchanges and to `api.telegram.org`.
+  spread history grows by about 530 MB a day on Strasbourg (116 pairs); with the shipped
+  retention of 2 days it takes at most about 1.6 GB. Choose
+  `spread_samples_retention_days` for the disk available (see [Storage](#storage)).
+- 1 CPU core for the engine, which runs on one core. On the Strasbourg server (2 vCPUs),
+  seven exchanges used 90 to 95 % of it on 2026-12-04, Kraken and Coinbase half of that
+  (D29); OKX, Bitstamp, Bullish and Gate EU about 34 % on 2026-12-05 (D31).
+  `arb_event_loop_delay_seconds` shows when the engine is too busy to read the messages
+  in time.
+- Outbound HTTPS and WebSocket access to the exchanges of the server and to
+  `api.telegram.org`.
 - A **synchronised system clock (NTP)**. Latency measurements compare the exchanges'
   timestamps with the local clock. On Linux, `timedatectl status` must show
   `System clock synchronized: yes`.
@@ -129,16 +142,17 @@ Within a minute of the start:
 
 1. **Telegram** shows the start message:
    ```
-   ▶️ SYSTEM | Arbitrage monitor started (alert only: no order is ever sent)
-   Revision d2519a1 | Binance, OKX, Bybit, Phemex, MEXC, KuCoin | BTC, ETH, SOL, XRP, BNB, TRX, LINK, TAO, SUI, NEAR, ADA, AVAX, ARB vs USDT
-   Alerts: net ≥ 0.10% and ≥ 5 USDT on 5,000 USDT, lasting ≥ 300 ms | cooldown 60 s
-   Fees still to verify: phemex, mexc, mexc XRP/USDT
+   [Strasbourg] ▶️ SYSTEM | Arbitrage monitor started (alert only: no order is ever sent)
+   Revision 4f34ebd | OKX, Bullish, Gate EU, Bybit EU | BTC, ETH, SOL, XRP, BNB, TRX, LINK, TAO, SUI, NEAR, ADA, AVAX, ARB vs USDC
+   Alerts: net ≥ 0.10% and ≥ 0.50 USDC on 500 USDC, lasting ≥ 300 ms | cooldown 60 s
    ```
+   The label in brackets is the server's (`ARB_SERVER`); a local `make up` monitors every
+   enabled exchange and sends no label.
 2. **`make ps`** shows the engine `(healthy)`.
-3. **`make health`** returns `"status": "ok"` and `"books_valid": 77, "books_total": 77`
-   (6 exchanges × 13 symbols, less `TAO/USDT` on Bybit, listed under
-   `exchanges.bybit.not_listed`). During the first 60 s the status may be `starting`; on
-   the test server every book was valid about 13 s after the start.
+3. **`make health`** returns `"status": "ok"` and the valid books: on Strasbourg
+   `"books_valid": 45, "books_total": 45` (4 exchanges × 13 symbols, less the markets an
+   exchange does not list in USDC or skips, listed under `exchanges.<id>.not_listed`).
+   During the first 60 s the status may be `starting`.
 4. **`make metrics`** shows `arb_book_valid{exchange="...",symbol="..."} 1.0` for every
    book, and `arb_connector_connected 1.0` for every exchange.
 5. **Grafana** (`make up-monitoring` only): open `http://127.0.0.1:3000` and log in as
@@ -163,10 +177,17 @@ server, `rsync`, `make` and `python3`.
 Each server is described by a file `servers/<name>.env`, with its SSH destination and
 its compose profiles:
 
-| Name | File | SSH destination | Stack |
-|---|---|---|---|
-| `sg` (default) | `servers/sg.env` | `ubuntu@vps-sg` (OVH Singapore, 7.6 GiB RAM) | engine, PostgreSQL, Prometheus, Grafana |
-| `ovh` | `servers/ovh.env` | `ubuntu@vps-ovh` (OVH France, 3.8 GB RAM) | engine, PostgreSQL, Prometheus, Grafana |
+| Name | Label | File | SSH destination | Stack | Exchanges |
+|---|---|---|---|---|---|
+| `sg` (default) | Singapore | `servers/sg.env` | `ubuntu@vps-sg` (OVH Singapore, 7.6 GiB RAM) | engine, PostgreSQL, Prometheus, Grafana | Binance, MEXC, Bybit (not redeployed since D26; stopped since 2026-12-05) |
+| `ovh` | Strasbourg | `servers/ovh.env` | `ubuntu@vps-ovh` (OVH Strasbourg, 2 vCPUs, 3.8 GB RAM) | engine, PostgreSQL, Prometheus, Grafana | OKX, Bullish, Gate EU, Bybit EU |
+
+The servers and their labels are listed under `servers:` in `config/config.yaml`, and
+each exchange is tagged with one (`exchanges.<id>.server`). The commands set
+`ARB_SERVER` to the server's name for the engine, the tests and the tools: each server
+monitors only the exchanges tagged with its name, and its Telegram messages start with
+its label (`[Strasbourg] ...`). Without `ARB_SERVER` (local runs and replays) every
+enabled exchange is used (D29).
 
 ```bash
 make vps-servers            # list the servers, marking the one in use
@@ -176,10 +197,10 @@ make vps-use VPS=sg         # back to Singapore
 ```
 
 To add a server, add a `servers/<name>.env` file with `REMOTE_HOST` and
-`REMOTE_PROFILES`. Every `vps-*` command first prints the server it acts on. Each server
-keeps its own `.env` and its own data: switching only changes where the commands go. Stop
-the stack on the server you leave (`make vps-down VPS=<name>`), or both will send the
-Telegram alerts.
+`REMOTE_PROFILES`, list it under `servers:` and tag its exchanges. Every `vps-*` command
+first prints the server it acts on. Each server keeps its own `.env` and its own data:
+switching only changes where the commands go. Since each exchange has one server, two
+servers never alert on the same pair.
 
 ### First deployment
 
@@ -257,23 +278,24 @@ Opening of an opportunity (values at the reference size, then the maximum profit
 size):
 
 ```
-🟢 ARB OPEN BTC | net +0.14% | +7.00 USDT on 5,000 USDT (reference size)
-BUY   OKX      BTC/USDT  VWAP 97,000.00  (taker 0.10%)
-SELL  Binance  BTC/USDT  VWAP 97,349.20  (taker 0.10%)
-Gross +0.36% | Fees −0.20% | Rebalancing −0.02%
-Max profitable size: 0.21 BTC = +23.10 USDT net (limited by book depth) | Book age: 40 ms / 85 ms
-Requires: USDT on OKX, BTC on Binance
+[Strasbourg] 🟢 ARB OPEN BTC | net +0.21% | +1.05 USDC on 500 USDC (reference size)
+BUY   OKX       BTC/USDC  VWAP 97,000.00  (taker 0.10%)
+SELL  Bybit EU  BTC/USDC  VWAP 97,562.60  (taker 0.25%)
+Gross +0.58% | Fees −0.35% | Rebalancing −0.02%
+Max profitable size: 0.21 BTC = +31.50 USDC net (limited by book depth) | Book age: 40 ms / 85 ms
+Requires: USDC on OKX, BTC on Bybit EU
 ```
 
 Closing (the range is `[threshold : maximum net spread observed]`):
 
 ```
-⚪ ARB CLOSED BTC | OKX → Binance
-Range: [0.10% : 0.14%] (threshold : max observed, net of fees)
+[Strasbourg] ⚪ ARB CLOSED BTC | OKX → Bybit EU
+Range: [0.10% : 0.21%] (threshold : max observed, net of fees)
 Duration: 2.4 s | Peak at 21:14:03.512 UTC | Max profitable size at peak: 0.21 BTC
 ```
 
-The figures above are illustrative. Percentages are net spreads (0.10 % = 10 bps).
+The figures above are illustrative. Percentages are net spreads (0.10 % = 10 bps). On a
+server, every message starts with its label.
 
 System messages:
 - an exchange disconnected for `disconnect_alert_after_s` (30 s), then reconnected;
@@ -283,8 +305,8 @@ System messages:
 Changes within 15 s are grouped in one message:
 
 ```
-🔴 SYSTEM | MEXC disconnected for 30.0 s: its books are excluded | last error: ...
-🟢 SYSTEM | MEXC reconnected after 42.0 s
+[Strasbourg] 🔴 SYSTEM | Bybit EU disconnected for 30.0 s: its books are excluded | last error: ...
+[Strasbourg] 🟢 SYSTEM | Bybit EU reconnected after 42.0 s
 ```
 
 Anti-spam rules:
@@ -327,8 +349,10 @@ FROM spread_samples_view WHERE sampled_at > now() - interval '1 hour'
 GROUP BY 1, 2, 3 ORDER BY max_bps DESC NULLS LAST LIMIT 10;
 ```
 
-Every timestamp is UTC. PostgreSQL is also reachable from the host on
-`127.0.0.1:5432` (user and database `arbitrage`, password `POSTGRES_PASSWORD`).
+Every timestamp is UTC. Amounts are in USDC since migration `0002_usdc_reference`
+(2026-12-04): older rows hold USDT amounts, and their `symbol` (`BTC/USDT`) says so
+(D28). PostgreSQL is also reachable from the host on `127.0.0.1:5432` (user and database
+`arbitrage`, password `POSTGRES_PASSWORD`).
 
 The engine creates and upgrades the schema with versioned migrations
 (`src/arbitrage/storage/migrations/`). When PostgreSQL is unreachable, the engine keeps
@@ -363,7 +387,8 @@ Notes:
 | `degraded` | some books are valid, others not | 200 |
 | `down` | no valid book | 503 |
 
-A market that an exchange does not list (`TAO/USDT` on Bybit) is not monitored there: it
+A market that an exchange does not list (`TAO/USDC` on Bybit EU), or that the
+configuration skips there (`LINK/USDC` on Bullish, D31), is not monitored there: it
 appears in that exchange's `not_listed` list, outside `books` and the counts (D21).
 
 Per exchange, `/health` gives the connection `state`, `reconnects`, `last_error`, the
@@ -384,6 +409,7 @@ Main metrics on `/metrics` (`make metrics`):
 | `arb_book_valid`, `arb_book_age_seconds{exchange,symbol}` | book usable for detection, time since its last update |
 | `arb_book_update_interval_seconds`, `arb_book_resyncs_total{reason}` | time between two updates, resynchronisations |
 | `arb_engine_update_seconds` | engine time per book update (target < 1 ms on average) |
+| `arb_event_loop_delay_seconds` | delay of an event loop timer beyond its due time, measured every 250 ms: how long a received frame may wait while the engine is busy (part of the measured latency) |
 | `arb_net_spread_bps{symbol,buy_exchange,sell_exchange}` | current net spread at the reference size |
 | `arb_opportunities_open`, `arb_opportunities_total{outcome}` | open opportunities; finished ones, recorded or too short |
 | `arb_opportunity_alerts_total`, `arb_telegram_messages_total`, `arb_telegram_queue_size` | alerts and Telegram sending |
@@ -406,7 +432,7 @@ The report contains:
 - Per exchange: time connected, reconnections, message rate, latency p50, p95, p99 and
   mean.
 - Per book: update rate, share of time valid, age, time between updates, resyncs.
-- Engine time per update.
+- Engine time per update, and the event loop delay.
 - Opportunities: recorded, too short, alerted, per pair and the highest ones.
 - Net spread per pair: best value and when, share of samples at or above 0 and the
   threshold.
@@ -440,7 +466,7 @@ Replay options (`ARGS`):
 | Option | Effect |
 |---|---|
 | `--thresholds 10 30 0.3%` | thresholds to compare, in bps or percent (default: `min_net_profit_bps`) |
-| `--exchanges binance okx`, `--symbols BTC/USDT` | replay a subset of the recording |
+| `--exchanges binance okx`, `--symbols BTC/USDC` | replay a subset of the recording |
 | `--speed 0` | as fast as possible (default); `1` = real time, `10` = 10 times faster |
 | `--telegram` | send the first threshold's alerts to Telegram, prefixed `REPLAY ·` (needs `TELEGRAM_*` in the environment) |
 | `--json report.json` | also write the report as JSON |
@@ -457,8 +483,9 @@ Reading the report:
   market came.
 - Profits are upper bounds: no execution latency, no liquidity taken by others, no
   balances or transfers.
-- Thresholds under `min_net_profit_usdt` / `reference_trade_size_usdt` (10 bps by
+- Thresholds under `min_net_profit_usdc` / `reference_trade_size_usdc` (10 bps by
   default) behave like that value.
+- A replay uses the exchanges of the recording, whichever server recorded them.
 - `replay` exits with code 1 when a book is not rebuilt identically.
 
 A replay is CPU-bound: about 3 times faster than real time on a desktop, about real time
@@ -470,10 +497,10 @@ For each symbol and each ordered pair of exchanges (buy on A, sell on B, both
 directions), the engine re-evaluates the pair at every update of one of its two books.
 
 It computes:
-- the **net spread at the reference size** (`reference_trade_size_usdt`): VWAP of A's
+- the **net spread at the reference size** (`reference_trade_size_usdc`): VWAP of A's
   asks and B's bids for the same amount, taker fees on both legs, amortised rebalancing
   cost (`rebalancing_cost_bps`);
-- the **maximum profitable size**, walking both books up to `max_trade_size_usdt`.
+- the **maximum profitable size**, walking both books up to `max_trade_size_usdc`.
 
 Amounts respect each market's amount step and minimums. Only valid books are used:
 synchronised, not crossed, and fresh. A book is fresh when updated within
@@ -486,16 +513,18 @@ snapshot may carry the time of the book's last change (Phemex, D22).
 
 Lifecycle of an opportunity:
 1. It opens when the net spread reaches **both** `min_net_profit_bps` and
-   `min_net_profit_usdt`.
+   `min_net_profit_usdc`.
 2. It closes when the spread stays below for longer than `close_grace_ms`.
 3. It is alerted and recorded only if it lasted at least `min_persistence_ms`, as
-   `BTC/USDT | buy mexc -> sell bybit | [10 bps : 34 bps] | 2400 ms`.
+   `BTC/USDC | buy mexc -> sell okx | [10 bps : 34 bps] | 2400 ms`.
 
 The threshold is **net**: `min_net_profit_bps: 10` is what remains after taker fees on
 both legs and rebalancing. With the current fees, the gross price difference between the
-two books must reach about 22 bps (`XRP/USDT` with MEXC, which charges no fee on it),
-27 bps (MEXC and an exchange at 0.1 %) or 32 bps (two exchanges at 0.1 %). Exact
-conventions: D12.
+two books must reach, at Strasbourg, about 22 bps between Bullish (0.005 %) and OKX or
+Gate EU (0.10 %), 32 bps between OKX and Gate EU, 38 bps between Bullish and Bybit EU
+(0.25 %) and 47 bps between Bybit EU and OKX or Gate EU; at Singapore about 22 bps
+between MEXC (no fee on these pairs) and Binance or Bybit, and 32 bps between Binance and
+Bybit. Exact conventions: D12.
 
 ## Configuration reference
 
@@ -510,9 +539,12 @@ the container; after a change, run `docker compose restart engine` (`make vps-re
 | `app.log_level` | `INFO` | `DEBUG`, `INFO`, `WARNING` or `ERROR`; logs are JSON lines on stdout |
 | `app.mode` | `alert_only` | the only mode accepted in phase 1 |
 | `http.host`, `http.port` | `0.0.0.0`, `8100` | `/health` and `/metrics` inside the container (the port must match `docker-compose.yml`) |
-| `exchanges.<id>.enabled` | `true` | `binance`, `okx`, `bybit`, `phemex`, `mexc`, `kucoin`; `bitfinex` is excluded and refused when enabled ([docs/EXCLUDED_EXCHANGES.md](docs/EXCLUDED_EXCHANGES.md)) |
-| `assets` | 13 assets, `[BTC, ETH, SOL, XRP, ...]` | markets `<asset>/USDT` on every enabled exchange that lists them |
-| `reference_currency` | `USDT` | single reference currency |
+| `servers` | `ovh: Strasbourg`, `sg: Singapore` | servers (name of `servers/<name>.env`) and the label that heads their Telegram messages |
+| `exchanges.<id>.enabled` | see the file | `okx`, `bullish`, `gateeu`, `bybiteu`, `binance`, `mexc`, `bybit`; `phemex` and `kucoin` are suspended (`false`); `bitfinex`, `bitstamp`, `kraken`, `coinbase` and `whitebit` are excluded and refused when enabled ([docs/EXCLUDED_EXCHANGES.md](docs/EXCLUDED_EXCHANGES.md)) |
+| `exchanges.<id>.server` | `okx`, `bullish`, `gateeu`, `bybiteu`: `ovh`; `binance`, `mexc`, `bybit`: `sg` | the server that monitors the exchange (`ARB_SERVER`); required for an enabled exchange |
+| `exchanges.<id>.skip_assets` | `bullish`: `[LINK, NEAR, ADA]`; empty elsewhere | assets listed by the exchange but not monitored there (empty book, inactive market): handled like a market the exchange does not list (D31) |
+| `assets` | 13 assets, `[BTC, ETH, SOL, XRP, ...]` | markets `<asset>/USDC` on every enabled exchange that lists them |
+| `reference_currency` | `USDC` | single reference currency, the only accepted value (D28) |
 | `connectors.initial_sync_timeout_s` | `30` | maximum wait for the markets and first snapshot of a (re)sync |
 | `connectors.silence_timeout_s` | `20` | no message at all from an exchange for this long: reconnect |
 | `connectors.book_silence_timeout_s` | `90` | no update of one book for this long: reconnect |
@@ -524,11 +556,11 @@ the container; after a change, run `docker compose restart engine` (`make vps-re
 | `detection.max_book_age_ms` | `1500` | freshness limit of a book (see D11) |
 | `detection.max_exchange_lag_ms` | `1000` | an update received this long after its exchange timestamp excludes its book, and its exchange's books for `max_book_age_ms` (see D18) |
 | `detection.min_net_profit_bps` | `10` | threshold on the net spread at the reference size, lower bound of the recorded range |
-| `detection.min_net_profit_usdt` | `5` | threshold on the net profit at the reference size |
+| `detection.min_net_profit_usdc` | `0.5` | threshold on the net profit at the reference size (0.5 USDC on 500 USDC: 10 bps, D33) |
 | `detection.min_persistence_ms` | `300` | shorter opportunities are neither alerted nor recorded |
 | `detection.close_grace_ms` | `200` | shorter dips below the threshold do not close an opportunity |
-| `detection.reference_trade_size_usdt` | `5000` | size of the reference evaluation (buy notional, before fees) |
-| `detection.max_trade_size_usdt` | `50000` | cap of the maximum profitable size |
+| `detection.reference_trade_size_usdc` | `500` | size of the reference evaluation (buy notional, before fees; 5,000 until D33) |
+| `detection.max_trade_size_usdc` | `50000` | cap of the maximum profitable size |
 | `detection.rebalancing_cost_bps` | `2` | amortised cost of rebalancing inventories, withdrawal fees included |
 | `fees_file` | `fees.yaml` | fee schedule, relative to the configuration file |
 | `alerts.telegram.send_on_open`, `send_on_close` | `true` | opening and closing alerts |
@@ -542,7 +574,7 @@ the container; after a change, run `docker compose restart engine` (`make vps-re
 | `storage.postgres.host`, `port`, `database`, `user` | `postgres`, `5432`, `arbitrage`, `arbitrage` | database (password: `POSTGRES_PASSWORD`) |
 | `storage.postgres.connect_timeout_s` | `10` | connection timeout |
 | `storage.spread_sample_hz` | `1` | net spread samples per pair and second |
-| `storage.spread_samples_retention_days` | `2` | days of samples kept before the current one (about 1.7 GB a day with 380 pairs; see [Storage](#storage)) |
+| `storage.spread_samples_retention_days` | `2` | days of samples kept before the current one (about 1.7 GB a day with 380 pairs, 360 MB with the 78 pairs of Strasbourg; see [Storage](#storage)) |
 | `storage.max_buffered_spread_samples`, `max_buffered_records` | `100000`, `10000` | rows kept in memory while the database is unreachable |
 
 ### `config/fees.yaml`
@@ -554,25 +586,41 @@ rate on both legs.
 ```yaml
 exchanges:
   mexc:
-    taker: 0.0005
+    taker: 0
     maker: 0
     source: https://api.mexc.com/api/v3/exchangeInfo
-    verified: 2026-11-23
+    verified: 2026-12-04
     to_verify: true        # rate not read on the fee page itself: check it on your account
     note: ...
     markets:               # optional per-market override
-      BTC/USDT: { taker: 0.0005, maker: 0, source: https://..., verified: 2026-11-23 }
+      BTC/USDC: { taker: 0.0005, maker: 0, source: https://..., verified: 2026-12-04 }
 ```
 
 The engine refuses to start if an enabled exchange has no entry. Entries marked
-`to_verify` (currently Phemex and MEXC) are logged as `fees_to_verify` and listed in the
-start message.
+`to_verify` (currently MEXC and Bybit) are logged as `fees_to_verify` and listed in the
+start message. Phemex and KuCoin, suspended, have no entry until their USDC rates are
+checked.
 
-Rates of the 13 assets (checked 2026-11-26): 0.1 % taker on Binance, OKX, Bybit, Phemex
-and KuCoin for every asset; 0.05 % on MEXC, except `XRP/USDT`, which MEXC trades without
-fees (per-market override, to verify). With the 2 bps rebalancing cost, 10 bps net needs
-about 32 bps of gross difference between two exchanges at 0.1 %, 27 bps when one of them
-is MEXC, and 22 bps for `XRP/USDT` with MEXC.
+Taker rates of the `<asset>/USDC` pairs (lowest tier, checked 2026-12-04; Bullish, Gate
+EU and Bybit EU 2026-12-05; Bybit 2026-11-26):
+
+| Exchange | Taker | Note |
+|---|---|---|
+| OKX | 0.10 % | Strasbourg |
+| Bullish | 0.005 % | Strasbourg; "Individual", standard markets; 0.02 % on the "token markets" LINK, SUI, NEAR, AVAX (maker rebate 0.015 %) |
+| Gate EU | 0.10 % | Strasbourg; VIP 0 (maker 0.10 %) |
+| Bybit EU | 0.25 % | Strasbourg; VIP 0, one rate for maker and taker orders since 2026-10-05 (0.20 % from 250,000 EUR of assets) |
+| MEXC | 0 % | Singapore; zero-fee pairs in `exchangeInfo` (to verify) |
+| Binance | 0.095 % | Singapore; "USDC Promo" (maker 0.10 %) |
+| Bybit | 0.10 % | Singapore; to verify |
+
+With the 2 bps rebalancing cost, 10 bps net needs a gross difference of about 22 bps
+between Bullish and OKX or Gate EU, 32 bps between OKX and Gate EU, 38 bps between
+Bullish and Bybit EU, 47 bps between Bybit EU and OKX or Gate EU; 22 bps between MEXC and
+Binance or Bybit, and 32 bps between Binance and Bybit. The entries of the excluded
+exchanges are kept: Bitstamp 0.40 %, Kraken 0.80 %, Coinbase 0.50 %, WhiteBIT 0.10 %
+(whose fee page states that new registrations of EU and EEA residents are suspended under
+MiCA until WhiteBIT EU opens).
 
 ### Storage
 
@@ -582,7 +630,10 @@ per second gives:
 | Assets | Pairs | Per day | Retention 2 days (shipped) | 30 days |
 |---|---|---|---|---|
 | 3 (BTC, ETH, SOL) | 90 | about 400 MB | at most about 1.2 GB | about 12 GB |
-| 13 (shipped) | 380 | about 1.7 GB | at most about 5.1 GB | about 52 GB |
+| 13, seven exchanges (Strasbourg, 2026-12-04) | 380 | about 1.7 GB | at most about 5.1 GB | about 52 GB |
+| 13, OKX and Bitstamp (Strasbourg, D30) | 8 | about 37 MB | at most about 110 MB | about 1.1 GB |
+| 13, OKX, Bitstamp, Bullish and Gate EU (Strasbourg, D31) | 78 | about 360 MB | at most about 1.1 GB | about 11 GB |
+| 13, OKX, Bullish, Gate EU and Bybit EU (Strasbourg, shipped) | 116 | about 530 MB | at most about 1.6 GB | about 16 GB |
 
 A whole day is dropped, hourly, once it is older than the retention: with 2 days, the
 current day and the 2 days before it are kept. The shipped value fits the test server
@@ -597,19 +648,33 @@ needs the container to be recreated (`make up`, or `make vps-deploy` on a server
 
 ## Exchanges
 
-The six exchanges are reached through [ccxt](https://github.com/ccxt/ccxt) (pinned
-version), on their public spot market data, with no API key. Each connector's settings,
+The exchanges are reached through [ccxt](https://github.com/ccxt/ccxt) (pinned version),
+on their public spot market data, with no API key. Each connector's settings,
 and the documented facts they rely on, are in
 [src/arbitrage/connectors/exchanges.py](src/arbitrage/connectors/exchanges.py).
 
 | Exchange | Order book stream | Integrity check | Documentation used |
 |---|---|---|---|
-| Binance | `<symbol>@depth@100ms` + 1000-level REST snapshot, every symbol on one connection | update ids `U`/`u` (ccxt), book resync | https://developers.binance.com/docs/binance-spot-api-docs/web-socket-streams |
+| Binance (Singapore) | `<symbol>@depth@100ms` + 1000-level REST snapshot, every symbol on one connection | update ids `U`/`u` (ccxt), book resync | https://developers.binance.com/docs/binance-spot-api-docs/web-socket-streams |
 | OKX | `books` (400 levels, 100 ms) | `seqId`/`prevSeqId` (ccxt), book resync | https://www.okx.com/docs-v5/en/#order-book-trading-market-data-ws-order-book-channel |
-| Bybit | `orderbook.50.<symbol>` (20 ms) | none published (snapshots reset the book) | https://bybit-exchange.github.io/docs/v5/websocket/public/orderbook |
-| Phemex | `orderbook.subscribe` (30 levels, 20 ms; scaled integers) | none published (snapshot every 60 s) | https://phemex-docs.github.io/#spot-websocket-api |
-| MEXC | `spot@public.aggre.depth.v3.api.pb@100ms@<symbol>` (protobuf) + 5000-level REST snapshot | `fromVersion`/`toVersion` (this project), session restart | https://www.mexc.com/api-docs/spot-v3/websocket-market-streams/diffdepth-stream |
-| KuCoin | `/spotMarket/level2Depth50:<symbol>` (complete top 50 every 100 ms) | none needed: every push is a complete book | https://www.kucoin.com/docs-new/3470070w0 |
+| MEXC (Singapore) | `spot@public.aggre.depth.v3.api.pb@100ms@<symbol>` (protobuf) + 5000-level REST snapshot | `fromVersion`/`toVersion` (this project), session restart | https://www.mexc.com/api-docs/spot-v3/websocket-market-streams/diffdepth-stream |
+| Bullish | `l2Orderbook` on `/trading-api/v1/market-data/orderbook` (complete top 100 in every message), every symbol on one connection | none needed: every message is a complete book | https://docs.exchange.bullish.com/websocket/public/market-data/orderbook |
+| Gate EU | `spot.order_book` on `wss://api.gateeu.com/ws/v4/` (complete top 20 in every message; this project, ccxt uses the update channel and a REST snapshot) | none needed: every message is a complete book | https://www.gate.com/en-eu/docs/developers/apiv4/ws/en/ |
+| Bybit EU | `orderbook.50.<symbol>` on `wss://stream.bybit.eu/v5/public/spot` (snapshot, then changes), like Bybit | none published (see Bybit); crossed book and silence checks | https://bybit-exchange.github.io/docs/v5/websocket/public/orderbook |
+| Bitstamp (excluded) | `order_book_<market>` (complete top 100 in every message; this project, ccxt only has the diff channel) | none needed: every message is a complete book; a crossed book is invalid until the next message | https://www.bitstamp.net/websocket/v2/ |
+| Kraken (excluded) | WebSocket v2 `book`, depth 25 | CRC32 `checksum` of the top 10 (this project; ccxt disables it), session restart | https://docs.kraken.com/exchange/api-reference/spot-websocket-v2/book |
+| Coinbase (excluded) | Advanced Trade `level2` (full depth) + `heartbeats`; updates dated by their `event_time` | `sequence_num` per connection (this project), session restart | https://docs.cdp.coinbase.com/api-reference/advanced-trade-api/websocket/level2 |
+| WhiteBIT (excluded) | `depth_subscribe` (100 levels) on `wss://wss.whitebit.com/ws` | `update_id`/`past_update_id` (this project), session restart | https://docs.whitebit.com/websocket/market-streams/depth |
+| Bybit (Singapore) | `orderbook.50.<symbol>` (20 ms) | none published (snapshots reset the book) | https://bybit-exchange.github.io/docs/v5/websocket/public/orderbook |
+| Phemex (suspended) | `orderbook.subscribe` (30 levels, 20 ms; scaled integers) | none published (snapshot every 60 s) | https://phemex-docs.github.io/#spot-websocket-api |
+| KuCoin (suspended) | `/spotMarket/level2Depth50:<symbol>` (complete top 50 every 100 ms) | none needed: every push is a complete book | https://www.kucoin.com/docs-new/3470070w0 |
+
+Phemex and KuCoin are suspended since 2026-12-04 (too little interest). Bitstamp, Kraken
+and Coinbase are excluded since 2026-12-05 (fees too high), and WhiteBIT (unstable
+stream) ([docs/EXCLUDED_EXCHANGES.md](docs/EXCLUDED_EXCHANGES.md)). Their connectors and
+tests are kept. Coinbase's `-USDC` products return the data of the matching `-USD`
+products ("the same data as the matching -USD product"): its USDC books are its USD
+books.
 
 **Excluded: Bitfinex** (2026-11-26). Its book messages carry no exchange timestamp, so a
 delayed stream cannot be detected and its latency cannot be measured. The connector code
@@ -617,17 +682,38 @@ is kept, but the configuration refuses `bitfinex: { enabled: true }`. The reason
 documentation checked and the conditions for re-enabling it are in
 [docs/EXCLUDED_EXCHANGES.md](docs/EXCLUDED_EXCHANGES.md).
 
-Symbols are normalised by ccxt and checked at every connection. `BTC/USDT` must resolve
-to an active spot market quoted in USDT: `BTCUSDT`, `BTC-USDT` or `sBTCUSDT`. The
+Bullish, Gate EU and Bybit EU are authorised under MiCA (BaFin, MFSA and FMA; D31,
+D32). Bybit EU has order books of its own, deeper than bybit.com's; its API keys are
+reserved to "API broker" applications, which does not concern public market data.
+Bullish Europe uses
+Bullish's single order book; Gate EU has order books of its own, thinner than gate.com's
+(10 to 20 levels per side on 2026-12-05). Bullish's best levels are small: its 20 best
+`BTC/USDC` asks held about 1,000 USDC on 2026-12-05, so with `detection.order_book_depth`
+20 its pairs had a net spread at the 5,000 USDC reference size only 3 to 4 % of the time
+(D31); the 500 USDC of D33 fit in them (every Bullish pair is evaluated in the replay
+fixture). In the first two hours of D31, Gate EU's stream stopped for more than 20 s seven
+times (session restarts).
+
+Symbols are normalised by ccxt and checked at every connection. `BTC/USDC` must resolve
+to an active spot market quoted in USDC: `BTCUSDC`, `BTC-USDC`, `BTC_USDC`, `btcusdc` or
+`XBTUSDC`. The
 trading constraints of each market
 (price and amount precision, minimum amount, minimum cost) are logged
 (`market_discovered`) and shown in `/health`.
 
-Every exchange lists the 13 `<asset>/USDT` spot markets except Bybit, which does not list
-`TAO/USDT` (2026-11-26). A market that an exchange does not list is not monitored there,
-and it is not a failure: `symbol_not_listed` warning at each connection, no system
-alert, no spread samples for its pairs, `not_listed` in `/health` (D21). A market that is
-listed but inactive is a failure: `symbol_unavailable` error, book unusable.
+Markets of the 13 assets in USDC (2026-12-04): OKX, Binance and MEXC list all 13;
+Bybit 12 (no `TAO/USDC`); and, excluded, Bitstamp 4 (BTC, ETH, SOL, XRP), WhiteBIT 13,
+Coinbase 12 (no `TRX/USDC`), Kraken 8 (no TRX, TAO, SUI, NEAR, ARB). On 2026-12-05: Gate
+EU 13; Bybit EU 12 (no `TAO/USDC`); Bullish 10 (no BNB, TAO, ARB), of which 7 are
+monitored (BTC, ETH, SOL, XRP, TRX, SUI, AVAX). A market that an exchange does not list is not monitored there, and no
+arbitrage of that asset involves that exchange. It is not a failure: `symbol_not_listed`
+warning at each connection, no system alert, no spread samples for its pairs,
+`not_listed` in `/health` (D21). A market that is listed but inactive is a failure:
+`symbol_unavailable` error, book unusable. `exchanges.<id>.skip_assets` lists assets an
+exchange lists but should not be monitored on (an empty book, which would restart the
+session every `book_silence_timeout_s`, or an inactive market): they are handled as not
+listed (D31). Bullish skips LINK and NEAR (books without any order for days on
+2026-12-05) and ADA (inactive).
 
 ## Troubleshooting
 
@@ -639,14 +725,16 @@ listed but inactive is a failure: `symbol_unavailable` error, book unusable.
 | `/health` is `degraded` or `down` | `make health`: `exchanges.<id>.last_error` and `books.<symbol>.reason`; `make logs` for `connector_disconnected` and `reconnect_scheduled` |
 | An exchange never connects | `make vps-check` tests the reachability of every exchange; some refuse some countries or hosting providers. Disable it with `enabled: false` |
 | Books `lagging` in `/health` | the exchange's stream arrives more than `max_exchange_lag_ms` late (network or exchange side); see `lag_ms` and the latency panel. The books come back once updates arrive in time |
-| `exchange 'bitfinex' cannot be enabled` | expected: Bitfinex is excluded ([docs/EXCLUDED_EXCHANGES.md](docs/EXCLUDED_EXCHANGES.md)); set `enabled: false` |
+| `exchange '...' cannot be enabled` | expected for Bitfinex, Kraken, Coinbase and WhiteBIT: they are excluded ([docs/EXCLUDED_EXCHANGES.md](docs/EXCLUDED_EXCHANGES.md)); set `enabled: false` |
+| `an enabled exchange needs a server` or `unknown server` | tag it: `exchanges.<id>.server` with a name listed under `servers:` |
 | Negative or odd latencies | the clock is not synchronised: `timedatectl status` |
 | Port already in use | change `ENGINE_HTTP_PORT`, `POSTGRES_HOST_PORT`, `GRAFANA_HOST_PORT` or `PROMETHEUS_HOST_PORT` in `.env` |
 | The engine cannot log in to PostgreSQL after a change of `POSTGRES_PASSWORD` | the password is set when the volume is created: `ALTER USER arbitrage PASSWORD '...'` in `make db-shell`, or keep the old one |
 | Grafana login refused | `GRAFANA_ADMIN_PASSWORD` applies on the first start only: `make vps-grafana-password` |
-| Disk filling up | the samples take about 1.7 GB a day with 13 assets: lower `spread_samples_retention_days` ([Storage](#storage)); `make db-summary` shows the sizes |
-| `symbol_not_listed` in the logs | expected for `TAO/USDT` on Bybit: the exchange does not list it, so it is not monitored there |
-| No opportunity for hours | normal on liquid pairs: the net threshold needs a gross difference of 22 to 32 bps. The best net spreads per pair (`make vps-run-report`, Grafana) show how close the market came |
+| Disk filling up | the samples take about 530 MB a day with 116 pairs (1.7 GB with 380): lower `spread_samples_retention_days` ([Storage](#storage)); `make db-summary` shows the sizes |
+| `symbol_not_listed` in the logs | expected for the markets an exchange does not list in USDC (e.g. `TAO/USDC` on Bybit EU) or skips (`exchanges.<id>.skip_assets`): they are not monitored there |
+| One exchange's session restarts every 90 s (`no <symbol> order book update within 90 s`) | a listed market with no order at all sends nothing: add its asset to `exchanges.<id>.skip_assets` (D31) |
+| No opportunity for hours | normal on liquid pairs: the net threshold needs a gross difference of 22 bps at least at Strasbourg (Bullish against OKX or Gate EU; 47 bps with Bybit EU against OKX or Gate EU) and at Singapore. The best net spreads per pair (`make vps-run-report`, Grafana) show how close the market came |
 
 ## Development
 
@@ -657,7 +745,7 @@ make test        # pytest (offline)
 make test-live   # tests against the real exchanges (network)
 make bench       # detection engine time per book update (CPU only)
 make dashboards  # regenerate the Grafana dashboards
-make replay FILE=tests/fixtures/recording_6x3_20s.jsonl.gz   # offline backtest
+make replay FILE=tests/fixtures/recording_7x3_20s.jsonl.gz   # offline backtest
 make run         # run the engine on the host, reads .env (listens on 8100)
 make help        # every target
 ```
@@ -698,5 +786,7 @@ scripts/           ci.sh (lint, types, tests), remote.sh (server deployment and 
 tests/unit/        offline tests
 tests/integration/ replay of a real recording (offline), live tests (marked `live`),
                    PostgreSQL tests (marked `db`)
-tests/fixtures/    20 s recording of the six exchanges, BTC, ETH and SOL
+tests/fixtures/    20 s recordings in USDC of BTC, ETH and SOL: seven exchanges (2026-12-04;
+                   replays leave the excluded ones out) and the four Strasbourg exchanges
+                   (2026-12-05)
 ```

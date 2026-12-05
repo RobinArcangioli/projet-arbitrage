@@ -24,8 +24,8 @@ from typing import Any
 
 from arbitrage.alerts.opportunities import OpportunityAlerts
 from arbitrage.alerts.sender import TelegramSender
-from arbitrage.alerts.telegram import TelegramApi
-from arbitrage.config import EXCLUDED_EXCHANGES, AppConfig, ConfigError
+from arbitrage.alerts.telegram import PrefixedTelegram, TelegramApi
+from arbitrage.config import EXCLUDED_EXCHANGES, AppConfig, ConfigError, ExchangeId
 from arbitrage.connectors.factory import build_connectors
 from arbitrage.dispatcher import MarketDataDispatcher
 from arbitrage.engine.detector import DetectionEngine
@@ -107,20 +107,6 @@ class _CountingSender:
     def submit(self, text: str, kind: str) -> bool:
         self.counts[kind] += 1
         return self.sender.submit(text, kind)
-
-
-class PrefixedTelegram:
-    """Marks every replayed alert, so that it cannot be mistaken for a live one."""
-
-    def __init__(self, api: TelegramApi, prefix: str = REPLAY_PREFIX) -> None:
-        self._api = api
-        self._prefix = prefix
-
-    async def send_message(self, text: str) -> None:
-        await self._api.send_message(self._prefix + text)
-
-    async def aclose(self) -> None:
-        await self._api.aclose()
 
 
 class OpportunityCollector:
@@ -294,14 +280,26 @@ def replay_config(
             )
         _log.warning("replay_exchanges_without_token", exchanges=no_token, format=header.format)
     chosen_symbols = [s for s in header.symbols if not symbols or s in symbols]
+    assets = [symbol.partition("/")[0] for symbol in chosen_symbols]
     data: dict[str, Any] = config.model_dump()
-    data["exchanges"] = {exchange: {"enabled": True} for exchange in chosen_exchanges}
-    data["assets"] = [symbol.partition("/")[0] for symbol in chosen_symbols]
+    # The recording decides the exchanges, whichever server recorded them (D29). The assets
+    # an exchange skips (D31) were not recorded there: they stay skipped in the replay.
+    data["exchanges"] = {
+        exchange: {"enabled": True, "skip_assets": _skipped(config, exchange, assets)}
+        for exchange in chosen_exchanges
+    }
+    data["servers"], data["server"] = {}, None
+    data["assets"] = assets
     data["detection"]["order_book_depth"] = header.depth
     try:
         return AppConfig.model_validate(data)
     except ValueError as exc:
         raise ConfigError(f"cannot replay this recording with the configuration: {exc}") from exc
+
+
+def _skipped(config: AppConfig, exchange: str, assets: Sequence[str]) -> list[str]:
+    settings = config.exchanges.get(ExchangeId(exchange))
+    return [a for a in settings.skip_assets if a in assets] if settings is not None else []
 
 
 class Backtest:
@@ -353,7 +351,7 @@ class Backtest:
         sender: TelegramSender | None = None
         if options.telegram is not None:
             sender = TelegramSender(
-                PrefixedTelegram(options.telegram),
+                PrefixedTelegram(options.telegram, REPLAY_PREFIX),
                 clock=clock,
                 max_per_minute=telegram.max_messages_per_minute,
                 queue_max_size=telegram.queue_max_size,

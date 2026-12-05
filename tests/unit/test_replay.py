@@ -18,7 +18,7 @@ import ccxt
 import pytest
 
 from arbitrage.clock import ManualClock
-from arbitrage.config import ConfigError
+from arbitrage.config import ConfigError, ExchangeId
 from arbitrage.connectors.ccxt_connector import make_ccxt_factory
 from arbitrage.connectors.exchanges import KUCOIN
 from arbitrage.engine.evaluate import SizeSettings, evaluate_pair
@@ -57,7 +57,7 @@ def header(**overrides: Any) -> Header:
         "start_mono_ns": START_NS,
         "start_utc_ns": START_UTC_NS,
         "exchanges": ("binance", "okx"),
-        "symbols": ("BTC/USDT", "ETH/USDT"),
+        "symbols": ("BTC/USDC", "ETH/USDC"),
         "depth": 20,
         "revision": "test",
         "ccxt_version": "4.5.93",
@@ -98,7 +98,7 @@ def test_writer_records_kind_and_time_and_reader_returns_them_in_order(tmp_path:
     writer.write_record(header().to_record())
     writer.write("ws", x="okx", n=1, c=URL, **encode_frame({"a": 1}))
     clock.advance_ms(5)
-    writer.write("book", x="okx", s="BTC/USDT", d="abc")
+    writer.write("book", x="okx", s="BTC/USDC", d="abc")
     writer.close()
 
     records = list(iter_records(path))
@@ -172,9 +172,23 @@ def test_record_can_be_restricted_to_enabled_exchanges_and_assets() -> None:
     config = make_config(exchanges={"binance": {"enabled": True}, "okx": {"enabled": True}})
     restricted = restrict(config, ["okx"], ["btc"])
     assert [e.value for e in restricted.enabled_exchanges] == ["okx"]
-    assert restricted.symbols == ["BTC/USDT"]
+    assert restricted.symbols == ["BTC/USDC"]
     with pytest.raises(ConfigError, match="bybit, DOGE"):
         restrict(config, ["bybit"], ["DOGE"])
+
+
+def test_restriction_keeps_the_skipped_assets_that_remain() -> None:
+    # exchanges.<id>.skip_assets (D31) names assets of the full list only.
+    config = make_config(
+        exchanges={"binance": {"enabled": True, "skip_assets": ["ETH", "SOL"]}},
+        assets=["BTC", "ETH", "SOL"],
+    )
+    assert restrict(config, [], ["btc"]).skipped_symbols(ExchangeId.BINANCE) == []
+    assert restrict(config, ["binance"], ["BTC", "ETH"]).skipped_symbols(ExchangeId.BINANCE) == [
+        "ETH/USDC"
+    ]
+    replayed = replay_config(config, header(exchanges=("binance",)), [], ["BTC/USDC", "ETH/USDC"])
+    assert replayed.skipped_symbols(ExchangeId.BINANCE) == ["ETH/USDC"]
 
 
 def test_replay_config_follows_the_recording() -> None:
@@ -182,14 +196,14 @@ def test_replay_config_follows_the_recording() -> None:
         exchanges={"binance": {"enabled": True}, "okx": {"enabled": False}},
         detection={"order_book_depth": 10},
     )
-    replayed = replay_config(config, header(), ["okx"], ["ETH/USDT"])
+    replayed = replay_config(config, header(), ["okx"], ["ETH/USDC"])
     assert [e.value for e in replayed.enabled_exchanges] == ["okx"]
-    assert replayed.symbols == ["ETH/USDT"]
+    assert replayed.symbols == ["ETH/USDC"]
     assert replayed.detection.order_book_depth == 20  # the recorded depth
     everything = replay_config(config, header(), [], [])
     assert [e.value for e in everything.enabled_exchanges] == ["binance", "okx"]
-    with pytest.raises(RecordingError, match="not in the recording: bybit, SOL/USDT"):
-        replay_config(config, header(), ["bybit"], ["SOL/USDT"])
+    with pytest.raises(RecordingError, match="not in the recording: bybit, SOL/USDC"):
+        replay_config(config, header(), ["bybit"], ["SOL/USDC"])
 
 
 def test_format_1_recordings_are_read_but_hold_no_connection_token() -> None:
@@ -270,7 +284,7 @@ def test_shared_evaluations_keep_the_best_net_spread_of_each_pair() -> None:
 
     (key, best), *others = shared.best_by_pair().items()
     assert others == []
-    assert key == OpportunityKey("BTC/USDT", "binance", "okx")
+    assert key == OpportunityKey("BTC/USDC", "binance", "okx")
     assert isinstance(best, PairEvaluation)
     assert best.at_mono_ns == 1  # the evaluation selling at 100.5
 
@@ -287,20 +301,20 @@ def test_replay_speed_has_one_decimal_under_ten(speed: float, text: str) -> None
 
 def test_live_books_must_be_found_in_order_among_the_replayed_ones() -> None:
     verifier = BookVerifier()
-    verifier.register("okx", "BTC/USDT")
+    verifier.register("okx", "BTC/USDC")
     for digest in "abcd":
-        verifier.replayed("okx", "BTC/USDT", digest)
-    verifier.live("okx", "BTC/USDT", "b")  # the live connector skipped "a"
-    verifier.live("okx", "BTC/USDT", "d")
-    check = verifier.books[("okx", "BTC/USDT")]
+        verifier.replayed("okx", "BTC/USDC", digest)
+    verifier.live("okx", "BTC/USDC", "b")  # the live connector skipped "a"
+    verifier.live("okx", "BTC/USDC", "d")
+    check = verifier.books[("okx", "BTC/USDC")]
     assert (check.live, check.replayed, check.matched, check.identical) == (2, 4, 2, True)
 
-    verifier.replayed("okx", "BTC/USDT", "e")
-    verifier.live("okx", "BTC/USDT", "x")  # never rebuilt
-    verifier.live("okx", "BTC/USDT", "e")  # consumed while looking for "x"
+    verifier.replayed("okx", "BTC/USDC", "e")
+    verifier.live("okx", "BTC/USDC", "x")  # never rebuilt
+    verifier.live("okx", "BTC/USDC", "e")  # consumed while looking for "x"
     assert (check.live, check.matched, check.identical) == (4, 2, False)
-    verifier.live("bybit", "BTC/USDT", "a")  # not replayed: ignored
-    assert ("bybit", "BTC/USDT") not in verifier.books
+    verifier.live("bybit", "BTC/USDC", "a")  # not replayed: ignored
+    assert ("bybit", "BTC/USDC") not in verifier.books
 
 
 # -- replay driver --------------------------------------------------------------------
@@ -440,19 +454,19 @@ async def test_rest_results_are_released_at_their_recorded_time() -> None:
     player = Player(header(), ReplayClock(START_NS, START_UTC_NS), exchanges=["okx"])
     instance = FakeInstance(player)
     markets = asyncio.create_task(instance.source.markets())
-    book = asyncio.create_task(instance.source.order_book("BTC/USDT"))
-    failed = asyncio.create_task(instance.source.order_book("ETH/USDT"))
+    book = asyncio.create_task(instance.source.order_book("BTC/USDC"))
+    failed = asyncio.create_task(instance.source.order_book("ETH/USDC"))
     await settle()
     assert [task.done() for task in (markets, book, failed)] == [False, False, False]
     base: Record = {"x": "okx", "n": 1}
     await player.run(
         [
-            {**base, "k": "markets", "m": at(1), "markets": [{"symbol": "BTC/USDT"}]},
-            {**base, "k": "rest", "m": at(2), "s": "BTC/USDT", "r": {"bids": [[1.0, 2.0]]}},
-            {**base, "k": "rest", "m": at(3), "s": "ETH/USDT", "err": "RequestTimeout: x"},
+            {**base, "k": "markets", "m": at(1), "markets": [{"symbol": "BTC/USDC"}]},
+            {**base, "k": "rest", "m": at(2), "s": "BTC/USDC", "r": {"bids": [[1.0, 2.0]]}},
+            {**base, "k": "rest", "m": at(3), "s": "ETH/USDC", "err": "RequestTimeout: x"},
         ]
     )
-    assert markets.result() == [{"symbol": "BTC/USDT"}]
+    assert markets.result() == [{"symbol": "BTC/USDC"}]
     assert book.result() == {"bids": [[1.0, 2.0]]}
     with pytest.raises(ccxt.NetworkError, match="recorded error: RequestTimeout: x"):
         failed.result()
@@ -543,7 +557,7 @@ async def test_the_recorder_writes_the_token_result_or_error(tmp_path: Path) -> 
     path = tmp_path / "r.jsonl.gz"
     writer = RecordingWriter(path, ManualClock(start_monotonic_ns=7))
     exchange = _kucoin_with(RecordingMixin)
-    exchange._arb_recorder = SessionRecorder(writer, "kucoin", 3, ["BTC/USDT"])
+    exchange._arb_recorder = SessionRecorder(writer, "kucoin", 3, ["BTC/USDC"])
     answers: list[Any] = [{"code": "200000", "data": {"token": "t"}}, ccxt.RequestTimeout("x")]
 
     async def request(*_args: Any, **_kwargs: Any) -> Any:

@@ -60,6 +60,26 @@ class TelegramApi(Protocol):
     async def aclose(self) -> None: ...
 
 
+class PrefixedTelegram:
+    """Puts ``prefix`` at the head of every message: the server label (D29) or the replay
+    mark."""
+
+    def __init__(self, api: TelegramApi, prefix: str) -> None:
+        self._api = api
+        self._prefix = prefix
+
+    async def send_message(self, text: str) -> None:
+        await self._api.send_message(self._prefix + text)
+
+    async def aclose(self) -> None:
+        await self._api.aclose()
+
+
+def server_prefix(label: str | None) -> str:
+    """Head of the messages sent from the server labelled ``label`` (none without one)."""
+    return f"[{label}] " if label else ""
+
+
 class TelegramClient:
     def __init__(
         self,

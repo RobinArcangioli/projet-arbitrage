@@ -119,7 +119,7 @@ def test_logs_never_contain_a_registered_secret() -> None:
 
 
 def sample_evaluation() -> PairEvaluation:
-    """Buy 50 BTC at 100 on Binance, sell at 101 on OKX: net 38.949 USDT (77.82 bps)."""
+    """Buy 50 BTC at 100 on Binance, sell at 101 on OKX: net 38.949 USDC (77.82 bps)."""
     now = 10_000 * MS
     result = evaluate_pair(
         buy_book=make_book(
@@ -136,8 +136,8 @@ def sample_evaluation() -> PairEvaluation:
         buy_fee_rate=Decimal("0.001"),
         sell_fee_rate=Decimal("0.001"),
         sizes=SizeSettings(
-            reference_trade_size_usdt=Decimal(5000),
-            max_trade_size_usdt=Decimal(50000),
+            reference_trade_size_usdc=Decimal(5000),
+            max_trade_size_usdc=Decimal(50000),
             rebalancing_cost_bps=Decimal(2),
         ),
         now_mono_ns=now,
@@ -147,29 +147,29 @@ def sample_evaluation() -> PairEvaluation:
     return result
 
 
-KEY = OpportunityKey(symbol="BTC/USDT", buy_exchange="binance", sell_exchange="okx")
+KEY = OpportunityKey(symbol="BTC/USDC", buy_exchange="binance", sell_exchange="okx")
 
 
 def test_opening_message() -> None:
     event = OpportunityOpened(
         key=KEY,
         threshold_bps=Decimal(10),
-        min_net_profit_usdt=Decimal(5),
-        reference_size_usdt=Decimal(5000),
+        min_net_profit_usdc=Decimal(5),
+        reference_size_usdc=Decimal(5000),
         started_utc_ns=PEAK_UTC_NS - 300 * MS,
         opened_utc_ns=PEAK_UTC_NS,
         evaluation=sample_evaluation(),
     )
-    # Max size: 500 BTC = 50,000 USDT of asks at 100 (the cap); net
-    # 50500 x 0.999 - 50000 x 1.001 x 1.0002 = 389.49 USDT.
+    # Max size: 500 BTC = 50,000 USDC of asks at 100 (the cap); net
+    # 50500 x 0.999 - 50000 x 1.001 x 1.0002 = 389.49 USDC.
     assert messages.opportunity_opened(event) == (
-        "🟢 ARB OPEN BTC | net +0.78% | +38.95 USDT on 5,000 USDT (reference size)\n"
-        "BUY   Binance  BTC/USDT  VWAP 100.00  (taker 0.10%)\n"
-        "SELL  OKX      BTC/USDT  VWAP 101.00  (taker 0.10%)\n"
+        "🟢 ARB OPEN BTC | net +0.78% | +38.95 USDC on 5,000 USDC (reference size)\n"
+        "BUY   Binance  BTC/USDC  VWAP 100.00  (taker 0.10%)\n"
+        "SELL  OKX      BTC/USDC  VWAP 101.00  (taker 0.10%)\n"
         "Gross +1.00% | Fees \u22120.20% | Rebalancing \u22120.02%\n"
-        "Max profitable size: 500 BTC = +389.49 USDT net (limited by max trade size)"
+        "Max profitable size: 500 BTC = +389.49 USDC net (limited by max trade size)"
         " | Book age: 120 ms / 85 ms\n"
-        "Requires: USDT on Binance, BTC on OKX"
+        "Requires: USDC on Binance, BTC on OKX"
     )
     assert messages.opportunity_opened(event, not_alerted_in_cooldown=2).endswith(
         "\nNot alerted during the cooldown: 2 opportunities on this pair"
@@ -180,8 +180,8 @@ def test_closing_message() -> None:
     event = OpportunityClosed(
         key=KEY,
         threshold_bps=Decimal(10),
-        min_net_profit_usdt=Decimal(5),
-        reference_size_usdt=Decimal(5000),
+        min_net_profit_usdc=Decimal(5),
+        reference_size_usdc=Decimal(5000),
         started_utc_ns=PEAK_UTC_NS - 1000 * MS,
         ended_utc_ns=PEAK_UTC_NS + 1400 * MS,
         duration_ms=2400.0,
@@ -204,16 +204,16 @@ def test_system_messages() -> None:
         [
             messages.ExchangeDown("okx", 30.4, "NetworkError: connection reset\n by peer"),
             messages.ExchangeUp("mexc", 75.0),
-            messages.BookUnusable("phemex", "SOL/USDT", 61.0, "stale"),
-            messages.BookUsable("bitfinex", "ETH/USDT", 90.0),
+            messages.BookUnusable("phemex", "SOL/USDC", 61.0, "stale"),
+            messages.BookUsable("bitfinex", "ETH/USDC", 90.0),
         ]
     )
     assert text.splitlines() == [
         "🔴 SYSTEM | OKX disconnected for 30.4 s: its books are excluded"
         " | last error: NetworkError: connection reset by peer",
         "🟢 SYSTEM | MEXC reconnected after 1 min 15 s",
-        "🟠 SYSTEM | Phemex SOL/USDT book unusable for 1 min 01 s (stale): excluded",
-        "🟢 SYSTEM | Bitfinex ETH/USDT book usable again after 1 min 30 s",
+        "🟠 SYSTEM | Phemex SOL/USDC book unusable for 1 min 01 s (stale): excluded",
+        "🟢 SYSTEM | Bitfinex ETH/USDC book usable again after 1 min 30 s",
     ]
 
 
@@ -223,16 +223,16 @@ def test_service_messages() -> None:
         exchanges=["binance", "okx"],
         assets=["BTC", "ETH"],
         threshold_bps=Decimal(10),
-        min_net_profit_usdt=Decimal(5),
-        reference_size_usdt=Decimal(5000),
+        min_net_profit_usdc=Decimal(5),
+        reference_size_usdc=Decimal(5000),
         min_persistence_ms=300,
         cooldown_s=60,
         fees_to_verify=["phemex", "mexc"],
     )
     assert started.splitlines() == [
         "▶️ SYSTEM | Arbitrage monitor started (alert only: no order is ever sent)",
-        "Revision abc1234 | Binance, OKX | BTC, ETH vs USDT",
-        "Alerts: net ≥ 0.10% and ≥ 5 USDT on 5,000 USDT, lasting ≥ 300 ms | cooldown 60 s",
+        "Revision abc1234 | Binance, OKX | BTC, ETH vs USDC",
+        "Alerts: net ≥ 0.10% and ≥ 5 USDC on 5,000 USDC, lasting ≥ 300 ms | cooldown 60 s",
         "Fees still to verify: phemex, mexc",
     ]
     assert messages.service_stopping(uptime_s=11_520, closed_at_shutdown=1) == (

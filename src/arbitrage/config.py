@@ -34,12 +34,15 @@ if TYPE_CHECKING:
     from arbitrage.fees import FeeSchedule
 
 CONFIG_PATH_ENV = "ARB_CONFIG_PATH"
+# Name of the server this process runs on (servers/<name>.env, passed by scripts/remote.sh).
+# It selects the exchanges tagged with that server (docs/DECISIONS.md D29).
+SERVER_ENV = "ARB_SERVER"
 DEFAULT_CONFIG_PATH = Path("config/config.yaml")
 DEFAULT_ENV_FILE = Path(".env")
 
-# USDT is the single reference currency of the project (docs/DECISIONS.md, D1):
-# only identical <ASSET>/USDT markets are compared and every amount is expressed in USDT.
-REFERENCE_CURRENCY = "USDT"
+# USDC is the single reference currency of the project (docs/DECISIONS.md, D1 and D28):
+# only identical <ASSET>/USDC markets are compared and every amount is expressed in USDC.
+REFERENCE_CURRENCY = "USDC"
 
 
 class ConfigError(Exception):
@@ -60,14 +63,29 @@ class ExchangeId(StrEnum):
     MEXC = "mexc"
     BITFINEX = "bitfinex"
     KUCOIN = "kucoin"
+    BITSTAMP = "bitstamp"
+    KRAKEN = "kraken"
+    COINBASE = "coinbase"
+    WHITEBIT = "whitebit"
+    BULLISH = "bullish"
+    GATEEU = "gateeu"
+    BYBITEU = "bybiteu"
 
 
-# Exchanges that cannot be enabled, with the reason (docs/EXCLUDED_EXCHANGES.md, D19).
+# Exchanges that cannot be enabled, with the reason (docs/EXCLUDED_EXCHANGES.md, D19, D30,
+# D32).
 EXCLUDED_EXCHANGES: Mapping[ExchangeId, str] = MappingProxyType(
     {
         ExchangeId.BITFINEX: (
             "its order book messages carry no exchange timestamp, so the mandatory "
             "stream lag check (detection.max_exchange_lag_ms) cannot be made"
+        ),
+        ExchangeId.BITSTAMP: "its trading fees are too high (0.40 % taker)",
+        ExchangeId.KRAKEN: "its trading fees are far too high (0.80 % taker)",
+        ExchangeId.COINBASE: "its trading fees are far too high (0.50 % taker)",
+        ExchangeId.WHITEBIT: (
+            "its stream is unstable (105 update_id gaps, 15 silences and 7 HTTP 502 "
+            "in the 15-hour run of 2026-12-04)"
         ),
     }
 )
@@ -105,6 +123,13 @@ class HttpSection(_Section):
 
 class ExchangeSettings(_Section):
     enabled: bool = False
+    # Server that monitors the exchange: a name of the ``servers`` section (D29).
+    server: str | None = None
+    # Assets whose <asset>/USDC market the exchange lists but that are not monitored there
+    # (an empty order book or an inactive market, docs/DECISIONS.md D31): handled like a
+    # market the exchange does not list (D21), so no arbitrage of these assets involves the
+    # exchange.
+    skip_assets: tuple[str, ...] = ()
 
 
 class ConnectorSection(_Section):
@@ -134,7 +159,7 @@ class ConnectorSection(_Section):
 
 
 class DetectionSection(_Section):
-    """Opportunity detection parameters. All amounts are in USDT."""
+    """Opportunity detection parameters. All amounts are in USDC."""
 
     order_book_depth: int = Field(ge=1, le=1000)
     max_book_age_ms: int = Field(gt=0)
@@ -142,17 +167,17 @@ class DetectionSection(_Section):
     # exchange delivered such a late update within max_book_age_ms, is excluded (D18).
     max_exchange_lag_ms: int = Field(gt=0)
     min_net_profit_bps: Decimal = Field(ge=0)
-    min_net_profit_usdt: Decimal = Field(ge=0)
+    min_net_profit_usdc: Decimal = Field(ge=0)
     min_persistence_ms: int = Field(ge=0)
     close_grace_ms: int = Field(ge=0)
-    reference_trade_size_usdt: Decimal = Field(gt=0)
-    max_trade_size_usdt: Decimal = Field(gt=0)
+    reference_trade_size_usdc: Decimal = Field(gt=0)
+    max_trade_size_usdc: Decimal = Field(gt=0)
     rebalancing_cost_bps: Decimal = Field(ge=0)
 
     @model_validator(mode="after")
     def _sizes_consistent(self) -> Self:
-        if self.max_trade_size_usdt < self.reference_trade_size_usdt:
-            raise ValueError("max_trade_size_usdt must be >= reference_trade_size_usdt")
+        if self.max_trade_size_usdc < self.reference_trade_size_usdc:
+            raise ValueError("max_trade_size_usdc must be >= reference_trade_size_usdc")
         return self
 
 
@@ -209,6 +234,12 @@ class AppConfig(_Section):
 
     app: AppSection = AppSection()
     http: HttpSection = HttpSection()
+    # Servers that monitor exchanges: name (servers/<name>.env) -> label shown at the head of
+    # every Telegram message sent from that server (docs/DECISIONS.md D29).
+    servers: dict[str, str] = {}
+    # The server this process runs on (environment variable ARB_SERVER, set by load_config).
+    # None: every enabled exchange, whatever its server (tests, replays).
+    server: str | None = None
     exchanges: dict[ExchangeId, ExchangeSettings]
     assets: list[str] = Field(min_length=1)
     reference_currency: str = REFERENCE_CURRENCY
@@ -233,13 +264,46 @@ class AppConfig(_Section):
 
     @field_validator("reference_currency")
     @classmethod
-    def _usdt_only(cls, value: str) -> str:
+    def _usdc_only(cls, value: str) -> str:
         if value != REFERENCE_CURRENCY:
             raise ValueError(
                 f"{REFERENCE_CURRENCY} is the only supported reference currency "
                 "(see docs/DECISIONS.md)"
             )
         return value
+
+    @model_validator(mode="after")
+    def _servers_known(self) -> Self:
+        names = set(self.servers)
+        for name, label in self.servers.items():
+            if not name or not name.replace("-", "").isalnum() or not label.strip():
+                raise ValueError(f"servers: invalid entry {name!r}: {label!r}")
+        if self.server is not None and self.server not in names:
+            raise ValueError(
+                f"server {self.server!r} ({SERVER_ENV}) is not in servers: "
+                f"{', '.join(sorted(names)) or 'none'}"
+            )
+        for exchange, settings in self.exchanges.items():
+            if settings.server is not None and settings.server not in names:
+                raise ValueError(
+                    f"exchanges.{exchange.value}.server: unknown server {settings.server!r}"
+                )
+            if names and settings.enabled and settings.server is None:
+                raise ValueError(
+                    f"exchanges.{exchange.value}: an enabled exchange needs a server "
+                    f"({', '.join(sorted(names))})"
+                )
+        return self
+
+    @model_validator(mode="after")
+    def _skipped_assets_known(self) -> Self:
+        for exchange, settings in self.exchanges.items():
+            unknown = [asset for asset in settings.skip_assets if asset not in self.assets]
+            if unknown:
+                raise ValueError(
+                    f"exchanges.{exchange.value}.skip_assets: {', '.join(unknown)} not in assets"
+                )
+        return self
 
     @model_validator(mode="after")
     def _at_least_one_exchange(self) -> Self:
@@ -249,7 +313,9 @@ class AppConfig(_Section):
 
     @model_validator(mode="after")
     def _no_excluded_exchange(self) -> Self:
-        for exchange in self.enabled_exchanges:
+        for exchange, settings in self.exchanges.items():
+            if not settings.enabled:
+                continue
             reason = EXCLUDED_EXCHANGES.get(exchange)
             if reason is not None:
                 raise ValueError(
@@ -269,12 +335,34 @@ class AppConfig(_Section):
 
     @property
     def enabled_exchanges(self) -> list[ExchangeId]:
+        """Exchanges monitored by this process: enabled, and tagged with its server when
+        the server is known."""
+        return [
+            ex
+            for ex, settings in self.exchanges.items()
+            if settings.enabled and (self.server is None or settings.server == self.server)
+        ]
+
+    @property
+    def all_enabled_exchanges(self) -> list[ExchangeId]:
+        """Exchanges enabled on any server."""
         return [ex for ex, settings in self.exchanges.items() if settings.enabled]
 
     @property
+    def server_label(self) -> str | None:
+        """Label of this process's server, put at the head of its Telegram messages."""
+        return self.servers.get(self.server) if self.server is not None else None
+
+    @property
     def symbols(self) -> list[str]:
-        """Unified symbols monitored on every exchange, e.g. ``["BTC/USDT", ...]``."""
+        """Unified symbols monitored on every exchange, e.g. ``["BTC/USDC", ...]``."""
         return [f"{asset}/{self.reference_currency}" for asset in self.assets]
+
+    def skipped_symbols(self, exchange: ExchangeId) -> list[str]:
+        """Symbols not monitored on ``exchange`` (``exchanges.<id>.skip_assets``, D31)."""
+        settings = self.exchanges.get(exchange)
+        skipped = settings.skip_assets if settings is not None else ()
+        return [f"{asset}/{self.reference_currency}" for asset in skipped]
 
 
 class Secrets(BaseSettings):
@@ -341,8 +429,14 @@ def read_yaml(path: Path) -> dict[str, Any]:
     return raw
 
 
-def load_config(path: Path) -> AppConfig:
+def load_config(path: Path, *, server: str | None = None) -> AppConfig:
+    """Load ``path``. ``server`` (default: the ARB_SERVER environment variable, if not
+    empty) is the server this process runs on: only the exchanges tagged with it are
+    monitored."""
     raw = read_yaml(path)
+    server = server or os.environ.get(SERVER_ENV, "").strip() or None
+    if server is not None:
+        raw = {**raw, "server": server}
     try:
         return AppConfig.model_validate(raw)
     except ValidationError as exc:
@@ -374,7 +468,7 @@ def load_fees(config: AppConfig, config_path: Path) -> FeeSchedule:
 
     path = config_path.parent / config.fees_file
     fees = FeeSchedule.load(path)
-    missing = fees.missing(exchange.value for exchange in config.enabled_exchanges)
+    missing = fees.missing(exchange.value for exchange in config.all_enabled_exchanges)
     if missing:
         names = ", ".join(missing)
         raise ConfigError(f"no trading fees in {path} for enabled exchange(s): {names}")
