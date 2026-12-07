@@ -1,8 +1,9 @@
-"""Phase 2 guardrails (docs/DECISIONS.md D38), replacing those of phase 1.
+"""Phase 2 guardrails (docs/DECISIONS.md D38, D39), replacing those of phase 1.
 
 * Private API keys reach ccxt only in ``arbitrage/execution/credentials.py``.
-* Private endpoints (and so orders) are called only from ``arbitrage/execution/``; orders
-  are sent only in ``app.mode`` ``live``, refused until milestone 2.3 (test_config).
+* Private endpoints are called only from ``arbitrage/execution/``.
+* Orders are sent only from ``arbitrage/execution/orders.py`` (milestone 2.3), whose
+  gateways the application builds in ``app.mode`` ``live`` only (test_app).
 * No withdrawal and no transfer anywhere, before milestone 2.6.
 """
 
@@ -24,6 +25,7 @@ SCANNED = sorted(
 )
 EXECUTION_DIR = "src/arbitrage/execution/"
 CREDENTIALS_FILE = "src/arbitrage/execution/credentials.py"
+ORDERS_FILE = "src/arbitrage/execution/orders.py"
 
 # ccxt methods that place, modify or cancel orders (unified names), and private endpoints
 # (ccxt implicit methods, Bullish's login).
@@ -32,6 +34,12 @@ ORDER_CALLS = re.compile(
     r"|createOrder\w*|editOrder|cancelOrder\w*)\s*\("
 )
 PRIVATE_CALLS = re.compile(r"\b(private_\w+|private[A-Z]\w*|sign_in|signIn)\s*\(")
+# ccxt implicit methods that create, amend or cancel orders (POST, PATCH, DELETE on an
+# orders path), e.g. Gate EU's private_spot_post_orders, Bullish's private_post_v2_orders.
+ORDER_ENDPOINTS = re.compile(
+    r"\bprivate_\w*(post|patch|delete)\w*orders?\w*\s*\("
+    r"|\bprivate\w*(Post|Patch|Delete)\w*Orders?\w*\s*\(",
+)
 # Anything that moves funds out of an account or between accounts, whatever its prefix.
 FUNDS_CALLS = re.compile(r"\w*(withdraw|transfer)\w*\s*\(", re.IGNORECASE)
 # ccxt credential settings.
@@ -50,18 +58,27 @@ def _relative(path: Path) -> str:
 def test_private_code_stays_in_execution(path: Path) -> None:
     text, name = path.read_text(encoding="utf-8"), _relative(path)
     assert not FUNDS_CALLS.search(text), f"withdrawal or transfer call in {name} (before 2.6)"
+    if name != ORDERS_FILE:
+        assert not ORDER_CALLS.search(text), f"order call outside {ORDERS_FILE}: {name}"
+        assert not ORDER_ENDPOINTS.search(text), f"order endpoint outside {ORDERS_FILE}: {name}"
     if not name.startswith(EXECUTION_DIR):
-        assert not ORDER_CALLS.search(text), f"order call outside {EXECUTION_DIR}: {name}"
         assert not PRIVATE_CALLS.search(text), f"private endpoint outside {EXECUTION_DIR}: {name}"
     if name != CREDENTIALS_FILE:
         credentials = CREDENTIALS_BUT_UID if name in GRAFANA_UID_FILES else CREDENTIALS
         assert not credentials.search(text), f"exchange credential setting in {name}"
 
 
-def test_no_order_call_before_milestone_2_3() -> None:
-    for path in SCANNED:
-        if _relative(path).startswith(EXECUTION_DIR):
-            assert not ORDER_CALLS.search(path.read_text(encoding="utf-8")), path
+def test_orders_module_sends_only_fill_or_kill_market_orders() -> None:
+    text = (REPO_ROOT / ORDERS_FILE).read_text(encoding="utf-8")
+    # The two documented order endpoints, nothing that cancels or amends.
+    assert set(re.findall(r"private_\w*(?:post|patch|delete)\w*", text)) == {
+        "private_spot_post_orders",
+        "private_post_v2_orders",
+    }
+    assert '"type": "market"' in text
+    assert '"type": "MARKET"' in text
+    assert '"time_in_force": "fok"' in text
+    assert '"timeInForce": "FOK"' in text
 
 
 def test_guardrail_patterns_catch_examples() -> None:
@@ -70,6 +87,12 @@ def test_guardrail_patterns_catch_examples() -> None:
     assert PRIVATE_CALLS.search("await ex.private_spot_post_orders(body)")
     assert PRIVATE_CALLS.search("await ex.privatePostV2Orders(body)")
     assert PRIVATE_CALLS.search("await ex.sign_in()")
+    assert ORDER_ENDPOINTS.search("await ex.private_spot_post_orders(body)")
+    assert ORDER_ENDPOINTS.search("await ex.private_post_v2_orders(body)")
+    assert ORDER_ENDPOINTS.search("await ex.private_spot_delete_orders_order_id(p)")
+    assert ORDER_ENDPOINTS.search("await ex.privatePostV2Orders(body)")
+    assert not ORDER_ENDPOINTS.search("await ex.private_get_v2_orders_orderid(p)")
+    assert not ORDER_ENDPOINTS.search("await ex.private_spot_get_my_trades(p)")
     assert FUNDS_CALLS.search("exchange.withdraw(code, amount, address)")
     assert FUNDS_CALLS.search("await ex.private_withdrawals_post_withdrawals(body)")
     assert FUNDS_CALLS.search("await ex.privatePostV1WalletsWithdrawal(body)")

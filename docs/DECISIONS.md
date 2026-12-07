@@ -1320,3 +1320,89 @@ sends an order yet.*
     checked on the first real positions.
 - **Set in 2.3, with the position loop that uses them:** the execution freshness limit
   and the price-coherence band (roadmap guardrails), and the time in force of each leg.
+
+## D39 — Milestone 2.3: real positions on the link (2026-12-07)
+
+*Implementation of milestone 2.3 ([PHASE2_ROADMAP.md](PHASE2_ROADMAP.md)). The code is
+deployed in `alert_only`: no key is read and no order can be sent. The owner alone
+switches `app.mode` to `live`. The values below were proposed by Claude and validated by
+the owner on 2026-12-07.*
+
+- **Trigger:** every change of a book of the link. While the link is free (no position
+  in progress, no pause, no kill switch), both directions are evaluated and the first
+  one that qualifies is executed at once. There is no persistence wait: the link's
+  opportunities last 0.8 s at the median (D35), and the checks below replace it.
+- **Checks before a position** (`execution/decision.py`):
+  - both books valid (D11, D18), and their last update received at most **500 ms**
+    after its exchange timestamp (`execution.max_lag_ms`; lag p99 in Strasbourg:
+    Bullish 349 ms, Gate EU 352 ms);
+  - at least **15 bps net** at 50 USDC, taker fees included, no rebalancing cost (D37);
+  - **price coherence:** the buy and sell average prices within **100 bps** of the
+    median mid price of OKX and Bybit EU (`execution.price_coherence`; at least one valid
+    reference book; references monitored by the same server, not part of the link);
+  - the engine's holdings cover the position: USDC on the buy exchange, the SOL and its
+    fee on the sell exchange.
+- **Orders** (`execution/orders.py`, the only module that sends orders): **market,
+  fill-or-kill on both legs**, sent together. Sources:
+  - Gate EU APIv4 (https://www.gate.com/en-eu/docs/developers/apiv4/en/):
+    `POST /spot/orders` with `text` `t-<id>`, `type` `market`, `time_in_force` `fok`; a
+    buy's `amount` in USDC (the buy average price × quantity, rounded to the cent), a
+    sell's in SOL. The answer (default `action_mode` `FULL`) holds the final state:
+    `status`, `finish_as`, `filled_total`, `avg_deal_price`, `fee`, `fee_currency`. Fills:
+    `GET /spot/my_trades?order_id`. An order can be read by its `text` for an hour after
+    it ends.
+  - Bullish (https://docs.exchange.bullish.com/rest/api/create-order-v-2):
+    `POST /trading-api/v2/orders`, `V3CreateOrder`, `MARKET`, `quantity`, `timeInForce`
+    `FOK`, numeric `clientOrderId`. The answer is an acknowledgement only: the order is
+    read (`GET /v2/orders/{orderId}`) every 0.1 s until its final state, then its trades
+    (`GET /v1/trades?orderId`, fees `baseFee` and `quoteFee`). The JWT (valid 24 hours)
+    is renewed after 12 hours.
+  - Client order ids: microseconds × 10 plus a sequence digit, increasing, no leading
+    zero.
+  - **No answer** (network error): the order is looked up by its client id (Gate EU
+    `text`, Bullish `clientOrderId`); not found means not placed. No final state within
+    **10 s** (`order_timeout_s`): `unknown`.
+- **A leg left alone** (`execution/position.py`): the missing leg is sent again once
+  (role `complete`). If it is not filled, the filled leg is undone on its exchange (role
+  `undo`: the SOL received is sold, floored to the quantity step, or the SOL sold is
+  bought back with the USDC it brought). A partial fill, an `unknown` order or a failed
+  undo leave the position **unresolved**: it stays `open` in the ledger and the kill
+  switch is engaged.
+- **Holdings and balances** (`execution/inventory.py`): at start and at each `/resume`,
+  the holdings are the free balances capped at half the allocation each (100 USDC and
+  100 USDC of SOL per exchange); fills move them. Balances are reconciled **after each
+  position and every 60 s**, not before each position: a read before would delay both
+  orders by a REST round trip. Tolerance **0.5 USDC** (SOL valued at the mid price); a
+  gap read twice, 3 s apart, engages the kill switch.
+- **Risk** (`execution/risk.py`):
+  - a leg left alone pauses the link for **30 min**; two within 24 hours engage the kill
+    switch (D27);
+  - **5 API errors** (orders rejected or unknown) within **10 min**: kill switch;
+  - 5 USDC of realised loss in a UTC day: pause until midnight UTC;
+  - a ledger write that fails: kill switch.
+  - The kill switch survives a restart: stops and resumes are recorded in `exec_events`
+    (migration `0004_execution_events.sql`), and a position left `open` also stops the
+    link at start.
+- **Start:** ledger and state restored, Bullish session, account check of D38 (an error
+  engages the kill switch), holdings baseline. A failed start is announced once and
+  retried every 60 s; no order before it succeeds.
+- **Owner's commands** (Telegram `getUpdates`, long polling,
+  https://core.telegram.org/bots/api#getupdates), from the owner's chat only: `/status`,
+  `/stop`, `/resume` (account check, positions left open closed as `failed` with a note,
+  new baseline), `/report` (last 24 hours). Commands sent while the engine was not
+  running are dropped at start, so an old `/resume` is never applied.
+- **Daily report** at **07:00 UTC** for the previous UTC day: positions by outcome,
+  arbitrage result (fees included), detected and realised spread of complete positions,
+  legs filled and median latencies per exchange, fees, holdings and SOL revaluation since
+  the previous report.
+- **Keys:** the engine reads them only in `live` mode and only on the link's server
+  (`ovh`); `make vps-deploy` then passes `~/.arbitrage-secrets/exchange-keys.env` to the
+  engine container and refuses to deploy without it. In `alert_only`, no key reaches the
+  engine (checked on 2026-12-07: none in the container).
+- **Guardrails** (`tests/unit/test_execution_guardrails.py`): order calls only in
+  `execution/orders.py`, exactly two order endpoints (Gate EU `POST /spot/orders`,
+  Bullish `POST /v2/orders`), market and fill-or-kill only; still no withdrawal or
+  transfer call.
+- **Tests:** fake exchanges, no network; the engine runs against PostgreSQL (one
+  position from a book change to the ledger, the commands, the kill switch across a
+  restart, a balance gap, the daily report). 608 tests passed on the Strasbourg server.

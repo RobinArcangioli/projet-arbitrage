@@ -1,4 +1,5 @@
-"""Phase 2 ledger: balances, positions, orders and fills (migration 0003, D38).
+"""Phase 2 ledger: balances, positions, orders and fills (migration 0003, D38), and the
+events of the execution link (migration 0004, D39).
 
 Plain statements on an ``asyncpg`` connection, one call per event. The execution code
 (milestone 2.3) writes after sending, never before: the database never delays an order.
@@ -15,6 +16,9 @@ from typing import Protocol
 import asyncpg
 
 POSITION_STATUSES = frozenset({"open", "complete", "completed_late", "undone", "failed"})
+EVENT_KINDS = frozenset(
+    {"start", "stop", "resume", "pause", "balance_gap", "blocked", "daily_report"}
+)
 ORDER_STATUSES = frozenset(
     {"sent", "open", "filled", "partially_filled", "cancelled", "rejected", "unknown"}
 )
@@ -208,3 +212,68 @@ async def close_position(
         realised_pnl_usdc,
         note,
     )
+
+
+async def record_event(conn: asyncpg.Connection, kind: str, detail: str, *, at: datetime) -> None:
+    if kind not in EVENT_KINDS:
+        raise ValueError(f"unknown event kind {kind!r}")
+    await conn.execute(
+        "INSERT INTO exec_events (at, kind, detail) VALUES ($1, $2, $3)", at, kind, detail
+    )
+
+
+async def last_stop_or_resume(conn: asyncpg.Connection) -> tuple[str, str] | None:
+    """The latest kill switch change: ("stop", reason) or ("resume", ...); None if none."""
+    row = await conn.fetchrow(
+        "SELECT kind, detail FROM exec_events WHERE kind IN ('stop', 'resume')"
+        " ORDER BY at DESC, id DESC LIMIT 1"
+    )
+    return None if row is None else (row["kind"], row["detail"])
+
+
+async def open_position_ids(conn: asyncpg.Connection) -> list[int]:
+    """Positions never closed: unresolved, or interrupted by a crash."""
+    rows = await conn.fetch("SELECT id FROM exec_positions WHERE status = 'open' ORDER BY id")
+    return [row["id"] for row in rows]
+
+
+async def leg_alone_times(conn: asyncpg.Connection, since: datetime) -> list[datetime]:
+    """Closing times of the positions whose leg was left alone, since ``since``."""
+    rows = await conn.fetch(
+        "SELECT closed_at FROM exec_positions WHERE status IN ('completed_late', 'undone')"
+        " AND closed_at >= $1 ORDER BY closed_at",
+        since,
+    )
+    return [row["closed_at"] for row in rows]
+
+
+async def realised_pnl(conn: asyncpg.Connection, since: datetime) -> Decimal:
+    """Sum of the realised results of the positions closed since ``since``."""
+    value = await conn.fetchval(
+        "SELECT COALESCE(SUM(realised_pnl_usdc), 0) FROM exec_positions WHERE closed_at >= $1",
+        since,
+    )
+    return Decimal(value)
+
+
+async def note_position(conn: asyncpg.Connection, position_id: int, note: str) -> None:
+    await conn.execute("UPDATE exec_positions SET note = $2 WHERE id = $1", position_id, note)
+
+
+async def last_event(conn: asyncpg.Connection, kind: str) -> tuple[datetime, str] | None:
+    row = await conn.fetchrow(
+        "SELECT at, detail FROM exec_events WHERE kind = $1 ORDER BY at DESC, id DESC LIMIT 1",
+        kind,
+    )
+    return None if row is None else (row["at"], row["detail"])
+
+
+async def settle_open_positions(conn: asyncpg.Connection, *, closed_at: datetime) -> list[int]:
+    """Close every open position as ``failed`` (the owner settled them; ``/resume``)."""
+    rows = await conn.fetch(
+        "UPDATE exec_positions SET status = 'failed', closed_at = $1,"
+        " note = COALESCE(note || '; ', '') || 'settled by the owner (/resume)'"
+        " WHERE status = 'open' RETURNING id",
+        closed_at,
+    )
+    return [row["id"] for row in rows]

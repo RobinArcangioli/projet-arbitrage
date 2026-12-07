@@ -21,9 +21,10 @@ with the server that monitors it ([Servers](#servers)):
 - Prometheus and Grafana show the state of the exchanges, the books, the spreads and the
   engine.
 
-**The monitor never places orders and uses no private API key** (phase 1: alert only).
-Phase 2 code lives apart, in `src/arbitrage/execution/`: so far it only reads the two
-execution accounts ([Phase 2 account check](#phase-2-account-check), D38). USDC is the
+**In `alert_only` mode, the default, the monitor never places orders and reads no
+private API key.** Phase 2 code lives apart, in `src/arbitrage/execution/`: the account
+check ([Phase 2 account check](#phase-2-account-check), D38) and, in `live` mode only, the
+execution engine of one link ([Phase 2 execution](#phase-2-execution), D39). USDC is the
 single reference currency: every amount is in USDC, and only identical `<asset>/USDC`
 markets are compared (D28).
 
@@ -36,7 +37,9 @@ markets are compared (D28).
 > market orders (D37). State on 2026-12-07:
 > [docs/SESSION_REPORT_2026-12-07.md](docs/SESSION_REPORT_2026-12-07.md). Milestone 2.2
 > (foundations: guardrails, configuration, read-only account check, ledger) done on
-> 2026-12-07 (D38); no real order before 2.3.
+> 2026-12-07 (D38). Milestone 2.3 (real positions: execution engine, kill switch,
+> Telegram commands, daily report) done on 2026-12-07 (D39) and deployed in `alert_only`;
+> the owner switches real orders on.
 
 Contents:
 - [Requirements](#requirements)
@@ -512,8 +515,8 @@ ssh -t ubuntu@vps-ovh bash .arbitrage-secrets/enter-keys.sh
 ```
 
 The file holds `GATEEU_API_KEY`, `GATEEU_API_SECRET`, `BULLISH_HMAC_PUBLIC_KEY` and
-`BULLISH_HMAC_SECRET`. Until milestone 2.3 only the account check reads it, in a one-off
-container; the engine does not get the keys.
+`BULLISH_HMAC_SECRET`. The account check reads it in a one-off container; the engine gets
+it only in `live` mode ([Phase 2 execution](#phase-2-execution)).
 
 ```bash
 make vps-account-check VPS=ovh               # read-only report
@@ -528,6 +531,61 @@ SOL, a position below a market minimum. Warnings: less than half of the allocati
 funds locked. Exit code 0 (no error), 1 (errors) or 2 (the check could not run: keys,
 configuration, exchange unreachable). The ledger tables (`exec_balances`,
 `exec_positions`, `exec_orders`, `exec_fills`) are described in D38.
+
+### Phase 2 execution
+
+In `live` mode the engine of the Strasbourg server also trades the link (D39). On every
+book change of the link it checks both directions and opens a position of 50 USDC when:
+
+- both books are valid and their last update arrived within 500 ms of the exchange's
+  timestamp;
+- the net spread at 50 USDC is at least 15 bps, taker fees included;
+- both prices are within 100 bps of the median mid price of OKX and Bybit EU;
+- the engine's holdings cover it (at most 100 USDC and 100 USDC of SOL per exchange).
+
+Both legs are market, fill-or-kill orders, sent together. A leg left alone is sent again
+once, otherwise the filled leg is undone; the link then pauses for 30 minutes. Balances
+are reconciled after each position and every minute.
+
+**Switching real orders on is the owner's decision.** Check the accounts, set
+`app.mode: live` in `config/config.yaml`, then deploy (not `vps-restart`: the keys are
+passed when the container is created):
+
+```bash
+make vps-account-check VPS=ovh
+```
+
+```bash
+make vps-deploy VPS=ovh
+```
+
+`vps-deploy` refuses to go live without the keys file. Telegram then shows `LIVE: real
+orders on SOL/USDC Bullish <-> Gate EU`, the state and the holdings. To switch off, set
+`app.mode: alert_only` and deploy again. The other servers only alert, whatever the mode.
+
+**Telegram commands**, accepted from the owner's chat only (commands sent while the engine
+was not running are dropped):
+
+| Command | Effect |
+|---|---|
+| `/status` | state, holdings, today's result, blocked directions, last position |
+| `/stop` | kill switch: no new position |
+| `/resume` | account check, positions left open closed as settled, new holdings, trading again |
+| `/report` | report on the last 24 hours |
+
+**Kill switch** (no new position until `/resume`): `/stop`, a balance gap above
+0.5 USDC, a position left unresolved (partial fill, unknown order state, failed undo), two
+legs left alone within 24 hours, 5 API errors within 10 minutes, a ledger write that
+fails. It survives a restart. After an unresolved position, settle it on the exchanges by
+hand before `/resume`. **Pauses:** 30 minutes after a leg left alone; until midnight UTC
+after 5 USDC of realised loss in a day.
+
+**Daily report** at 07:00 UTC on the previous UTC day: positions by outcome, arbitrage
+result, detected and realised spread, legs filled and median latencies per exchange, fees,
+holdings and SOL revaluation. Every order and fill is in the ledger (`exec_orders`,
+`exec_fills`); `exec_events` keeps starts, stops, resumes, pauses, balance gaps and
+reports. `/health` gains an `execution` block: state, positions by outcome, reasons for
+not trading, holdings.
 
 ## How detection works
 
@@ -575,7 +633,7 @@ the container; after a change, run `docker compose restart engine` (`make vps-re
 | Key | Default | Meaning |
 |---|---|---|
 | `app.log_level` | `INFO` | `DEBUG`, `INFO`, `WARNING` or `ERROR`; logs are JSON lines on stdout |
-| `app.mode` | `alert_only` | `alert_only`; `live` (real orders) is refused until milestone 2.3 |
+| `app.mode` | `alert_only` | `alert_only`; `live`: real orders on the execution link, from its server only, switched on by the owner ([Phase 2 execution](#phase-2-execution)) |
 | `http.host`, `http.port` | `0.0.0.0`, `8100` | `/health` and `/metrics` inside the container (the port must match `docker-compose.yml`) |
 | `servers` | `ovh: Strasbourg`, `sg: Singapore` | servers (name of `servers/<name>.env`) and the label that heads their Telegram messages |
 | `exchanges.<id>.enabled` | see the file | `okx`, `bullish`, `gateeu`, `bybiteu`, `binance`, `mexc`, `bybit`; `phemex` and `kucoin` are suspended (`false`); `bitfinex`, `bitstamp`, `kraken`, `coinbase` and `whitebit` are excluded and refused when enabled ([docs/EXCLUDED_EXCHANGES.md](docs/EXCLUDED_EXCHANGES.md)) |
@@ -604,9 +662,16 @@ the container; after a change, run `docker compose restart engine` (`make vps-re
 | `execution.symbol`, `exchanges` | `SOL/USDC`, `[bullish, gateeu]` | phase 2 link (D35): a monitored `<asset>/USDC` market, two enabled exchanges of the same server; optional section (absent: no execution) |
 | `execution.allocation_usdc`, `position_usdc` | `200`, `50` | capital per exchange and position size (D37); two positions must fit the allocation |
 | `execution.min_net_profit_bps` | `15` | execution threshold, net at the position size; not below `detection.min_net_profit_bps` |
-| `execution.daily_loss_limit_usdc` | `5` | realised loss per day that stops execution (from 2.3) |
-| `execution.blocked_alert_after_h` | `24` | alert when a direction stays blocked by inventory this long (from 2.3) |
-| `execution.leg_alone_kill_switch.max_events`, `window_h` | `2`, `24` | legs left alone that trigger the kill switch (from 2.3) |
+| `execution.daily_loss_limit_usdc` | `5` | realised loss per UTC day that pauses execution until midnight UTC |
+| `execution.blocked_alert_after_h` | `24` | alert when a direction stays blocked by inventory this long |
+| `execution.leg_alone_kill_switch.max_events`, `window_h`, `pause_min` | `2`, `24`, `30` | legs left alone that trigger the kill switch; pause after each one |
+| `execution.api_errors_kill_switch.max_errors`, `window_min` | `5`, `10` | orders rejected or unanswered that trigger the kill switch |
+| `execution.max_lag_ms` | `500` | execution freshness: each book's last update received at most this long after its exchange timestamp |
+| `execution.price_coherence.reference_exchanges`, `max_deviation_bps` | `[okx, bybiteu]`, `100` | both legs' prices within this of the median mid price of these exchanges (same server, not the link's) |
+| `execution.balance_tolerance_usdc` | `0.5` | gap between expected and read balances that triggers the kill switch |
+| `execution.reconcile_interval_s` | `60` | balances read and sessions renewed this often; a failed start retried this often |
+| `execution.order_timeout_s` | `10` | an order with no final state within this is `unknown` (kill switch) |
+| `execution.daily_report_hour_utc` | `7` | hour of the daily Telegram report |
 | `alerts.telegram.send_on_open`, `send_on_close` | `true` | opening and closing alerts |
 | `alerts.telegram.cooldown_s` | `60` | no new opening alert for a pair within this after it closes |
 | `alerts.telegram.max_messages_per_minute` | `20` | sending rate limit |
@@ -799,9 +864,9 @@ make help        # every target
 
 The database tests (marked `db`) need `ARB_TEST_DATABASE_URL`; `make vps-test` runs them
 against a throwaway PostgreSQL. A guardrail test (`tests/unit/test_execution_guardrails.py`,
-D38) keeps private API calls in `src/arbitrage/execution/` and key settings in its
-`credentials.py`, and refuses any order call (until milestone 2.3) and any withdrawal or
-transfer call (until 2.6).
+D38, D39) keeps private API calls in `src/arbitrage/execution/` and key settings in its
+`credentials.py`, allows order calls only in `execution/orders.py` (two endpoints, market
+and fill-or-kill), and refuses any withdrawal or transfer call (until 2.6).
 
 Project layout:
 
@@ -822,7 +887,9 @@ src/arbitrage/
                    opportunity alerts (cooldown), system alerts, CLI (test, chat-id)
   storage/         PostgreSQL writer, records, spread sampler, phase 2 ledger,
                    migrations (SQL)
-  execution/       phase 2: keys (credentials.py), account reads, account check, CLI
+  execution/       phase 2: keys (credentials.py), account reads, account check, CLI;
+                   in live mode: order gateways (orders.py), decision, position,
+                   inventory, risk, engine, Telegram commands, daily report
   monitoring/      Grafana dashboards, generated in code
   replay/          recording format, recorder, replay of ccxt instances, player,
                    backtest (several thresholds), report, CLI

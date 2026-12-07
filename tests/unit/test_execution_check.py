@@ -7,7 +7,7 @@ from typing import Any
 
 import pytest
 
-from arbitrage.config import ExchangeId, ExecutionSection
+from arbitrage.config import ExchangeId, ExecutionSection, PriceCoherenceSection
 from arbitrage.execution import credentials as credentials_module
 from arbitrage.execution.accounts import Balance, MarketRules, TradingFee
 from arbitrage.execution.check import (
@@ -30,6 +30,7 @@ EXECUTION = ExecutionSection(
     min_net_profit_bps=Decimal(15),
     daily_loss_limit_usdc=Decimal(5),
     blocked_alert_after_h=Decimal(24),
+    price_coherence=PriceCoherenceSection(reference_exchanges=(ExchangeId.OKX, ExchangeId.BYBITEU)),
 )
 FEES = make_fees(bullish="0.00005", gateeu="0.001")
 BULLISH_RULES = MarketRules(

@@ -52,7 +52,7 @@ class ConfigError(Exception):
 class RunMode(StrEnum):
     ALERT_ONLY = "alert_only"
     # Real orders on the link of the ``execution`` section (phase 2; no paper mode, D27).
-    # Refused until the position loop exists (milestone 2.3, docs/PHASE2_ROADMAP.md).
+    # Switched on by the project owner only (docs/PHASE2_ROADMAP.md, D39).
     LIVE = "live"
 
 
@@ -106,16 +106,6 @@ class _Section(BaseModel):
 class AppSection(_Section):
     log_level: LogLevel = LogLevel.INFO
     mode: RunMode = RunMode.ALERT_ONLY
-
-    @field_validator("mode")
-    @classmethod
-    def _live_not_available_yet(cls, value: RunMode) -> RunMode:
-        if value is RunMode.LIVE:
-            raise ValueError(
-                "'live' is not available yet: real orders arrive with milestone 2.3 "
-                "(docs/PHASE2_ROADMAP.md); use 'alert_only'"
-            )
-        return value
 
 
 class HttpSection(_Section):
@@ -234,10 +224,27 @@ class StorageSection(_Section):
 
 
 class LegAloneSection(_Section):
-    """Kill switch on legs left alone (one leg filled, the other not; D27, D37)."""
+    """Legs left alone (one leg filled, the other not; D27, D37): each one pauses the link
+    for ``pause_min``; ``max_events`` within ``window_h`` trigger the kill switch."""
 
     max_events: int = Field(default=2, ge=1)
     window_h: Decimal = Field(default=Decimal(24), gt=0)
+    pause_min: Decimal = Field(default=Decimal(30), ge=0)
+
+
+class ApiErrorsSection(_Section):
+    """A burst of API errors (orders rejected or unanswered) triggers the kill switch."""
+
+    max_errors: int = Field(default=5, ge=1)
+    window_min: Decimal = Field(default=Decimal(10), gt=0)
+
+
+class PriceCoherenceSection(_Section):
+    """Both legs' prices stay within ``max_deviation_bps`` of the median mid price of the
+    reference exchanges (monitored on the same server, not part of the link)."""
+
+    reference_exchanges: tuple[ExchangeId, ...] = Field(default=(), min_length=1)
+    max_deviation_bps: Decimal = Field(default=Decimal(100), gt=0)
 
 
 class ExecutionSection(_Section):
@@ -259,6 +266,20 @@ class ExecutionSection(_Section):
     # A direction blocked by the inventory this long raises a Telegram alert.
     blocked_alert_after_h: Decimal = Field(gt=0)
     leg_alone_kill_switch: LegAloneSection = LegAloneSection()
+    api_errors_kill_switch: ApiErrorsSection = ApiErrorsSection()
+    # Freshness for execution (stricter than detection's max_exchange_lag_ms): the last
+    # update of both books arrived at most this long after its exchange timestamp.
+    max_lag_ms: Decimal = Field(default=Decimal(500), gt=0)
+    price_coherence: PriceCoherenceSection
+    # Expected and read balances may differ by this much (USDC, asset valued at mid) before
+    # the kill switch is triggered.
+    balance_tolerance_usdc: Decimal = Field(default=Decimal("0.5"), gt=0)
+    # Balances are read after each position and at this interval.
+    reconcile_interval_s: Decimal = Field(default=Decimal(60), gt=0)
+    # An order whose final state is not known within this is "unknown" (kill switch).
+    order_timeout_s: Decimal = Field(default=Decimal(10), gt=0)
+    # Daily Telegram report on the previous UTC day, at this UTC hour.
+    daily_report_hour_utc: int = Field(default=7, ge=0, le=23)
 
     @field_validator("symbol")
     @classmethod
@@ -402,6 +423,28 @@ class AppConfig(_Section):
         # Only detected opportunities are candidates for execution.
         if execution.min_net_profit_bps < self.detection.min_net_profit_bps:
             raise ValueError("execution.min_net_profit_bps must be >= detection.min_net_profit_bps")
+        for exchange in execution.price_coherence.reference_exchanges:
+            settings = self.exchanges.get(exchange)
+            if exchange in execution.exchanges:
+                raise ValueError(
+                    f"execution.price_coherence: {exchange.value} is one of the link's exchanges"
+                )
+            if (
+                settings is None
+                or not settings.enabled
+                or settings.server not in servers
+                or execution.asset in settings.skip_assets
+            ):
+                raise ValueError(
+                    f"execution.price_coherence: {exchange.value} must be enabled on the "
+                    f"link's server and monitor {execution.symbol}"
+                )
+        return self
+
+    @model_validator(mode="after")
+    def _live_needs_execution(self) -> Self:
+        if self.app.mode is RunMode.LIVE and self.execution is None:
+            raise ValueError("app.mode 'live' needs an execution section")
         return self
 
     @model_validator(mode="after")
@@ -439,6 +482,16 @@ class AppConfig(_Section):
         if self.execution is None:
             return None
         return self.exchanges[self.execution.exchanges[0]].server
+
+    @property
+    def executes(self) -> bool:
+        """This process sends real orders: ``live`` mode, on the link's server (or in a
+        process that monitors every enabled exchange). The other servers only alert."""
+        return (
+            self.app.mode is RunMode.LIVE
+            and self.execution is not None
+            and self.server in (None, self.execution_server)
+        )
 
     @property
     def symbols(self) -> list[str]:

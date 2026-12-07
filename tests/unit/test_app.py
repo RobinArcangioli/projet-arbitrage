@@ -17,6 +17,7 @@ from arbitrage.connectors import factory as factory_module
 from arbitrage.connectors.base import MarketDataConnector, MarketDataSink
 from arbitrage.connectors.factory import build_connectors
 from arbitrage.engine.types import CloseReason, OpportunityKey
+from arbitrage.execution.credentials import CredentialsError
 from arbitrage.models import OrderBookUpdate
 from tests.helpers import (
     SHIPPED_FEES,
@@ -240,3 +241,72 @@ def test_main_exits_with_code_2_without_secrets(
     error = capsys.readouterr().err
     assert "TELEGRAM_BOT_TOKEN (environment variable)" in error
     assert "POSTGRES_PASSWORD (environment variable)" in error
+
+
+# -- live mode (phase 2, D39) ----------------------------------------------------------------
+
+KEY_VARIABLES = (
+    "GATEEU_API_KEY",
+    "GATEEU_API_SECRET",
+    "BULLISH_HMAC_PUBLIC_KEY",
+    "BULLISH_HMAC_SECRET",
+)
+
+
+def _live_config(server: str | None, mode: str = "live") -> AppConfig:
+    return make_config(
+        app={"mode": mode},
+        servers={"ovh": "Strasbourg", "sg": "Singapore"},
+        exchanges={
+            "binance": {"enabled": True, "server": "sg"},
+            "okx": {"enabled": True, "server": "ovh"},
+            "bullish": {"enabled": True, "server": "ovh"},
+            "gateeu": {"enabled": True, "server": "ovh"},
+        },
+        execution={
+            "symbol": "SOL/USDC",
+            "exchanges": ["bullish", "gateeu"],
+            "allocation_usdc": 200,
+            "position_usdc": 50,
+            "min_net_profit_bps": 15,
+            "daily_loss_limit_usdc": 5,
+            "blocked_alert_after_h": 24,
+            "price_coherence": {"reference_exchanges": ["okx"]},
+        },
+        server=server,
+    )
+
+
+def _app(config: AppConfig) -> Application:
+    return Application(
+        _settings(config),
+        connector_builder=lambda *_: [],
+        telegram_api=FakeTelegram(),
+        database=unreachable_database,
+    )
+
+
+def test_alert_only_mode_reads_no_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in KEY_VARIABLES:
+        monkeypatch.delenv(name, raising=False)
+    for config in (_live_config("ovh", mode="alert_only"), _live_config("sg")):
+        app = _app(config)  # Singapore only alerts, even in live mode
+        assert app.execution is None
+        assert app.commands is None
+
+
+def test_live_mode_needs_the_keys_on_the_links_server(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in KEY_VARIABLES:
+        monkeypatch.delenv(name, raising=False)
+    with pytest.raises(CredentialsError, match="missing environment variable"):
+        _app(_live_config("ovh"))
+
+
+async def test_live_mode_builds_the_execution_engine(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in KEY_VARIABLES:
+        monkeypatch.setenv(name, "test-value")
+    app = _app(_live_config("ovh"))
+    assert app.execution is not None
+    assert app.commands is None  # this Telegram double reads no updates
+    assert app.execution.health()["state"] == "starting"
+    await app.execution.close()

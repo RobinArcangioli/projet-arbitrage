@@ -30,6 +30,12 @@ services:
       TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
       TELEGRAM_CHAT_ID: ${TELEGRAM_CHAT_ID:-}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-}
+    env_file:
+      # Phase 2 exchange keys, for app.mode live only (docs/DECISIONS.md D39):
+      # scripts/remote.sh sets ARB_EXCHANGE_KEYS_FILE to ~/.arbitrage-secrets/exchange-keys.env
+      # when config/config.yaml says `mode: live`. Otherwise the engine gets no key.
+      - path: ${ARB_EXCHANGE_KEYS_FILE:-./.no-exchange-keys}
+        required: false
     volumes:
       # Configuration is mounted read-only: edit config/ and restart, no rebuild needed.
       - ./config:/app/config:ro

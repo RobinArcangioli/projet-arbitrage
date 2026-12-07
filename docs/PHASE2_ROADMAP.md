@@ -2,7 +2,7 @@
 
 Validated by the project owner on 2026-12-02 (D27), then rewritten on 2026-12-07 for the
 new link (D35), the Strasbourg server (D36) and a first stage with trades only (D37).
-Nothing in this file is implemented yet.
+Milestones 2.0 to 2.3 are implemented (D38, D39); real orders are not switched on yet.
 
 Phase 2 is the real, automated execution of arbitrage at small scale on one link. It
 starts with trades only: the link has opportunities in both directions, so the trades
@@ -73,10 +73,12 @@ to January 2027, on the Strasbourg server (`ovh`, D36).
   - The SOL actually received on a Gate EU buy can differ slightly from the quantity sold
     on Bullish (price move, fee deduction). The gap is recorded, the balances are
     reconciled, and the next positions follow the real balances.
+- **Fill-or-kill:** each leg fills entirely at once, or not at all (D39).
 - **A leg left alone** (one leg filled, the other not): the missing leg is completed at
-  once at market. If that fails, the filled leg is undone. Then the link pauses and an
-  alert is sent. Two such events in 24 hours trigger the kill switch.
-- **Balances are reconciled** with the exchanges before each position.
+  once at market. If that fails, the filled leg is undone. Then the link pauses for
+  30 minutes and an alert is sent. Two such events in 24 hours trigger the kill switch.
+- **Balances are reconciled** with the exchanges after each position and every minute
+  (D39): a read before each position would delay both orders.
 
 ## Guardrails
 
@@ -85,12 +87,12 @@ to January 2027, on the Strasbourg server (`ovh`, D36).
 | Allocation | At most 200 USDC per exchange, whatever the real balance |
 | Position | 50 USDC, same SOL quantity on both legs (step 0.001 SOL) |
 | Execution threshold | Net ≥ 15 bps at the position size, trading fees included |
-| Freshness | Valid books only (D11, D18), with a stricter freshness for execution, set from the latencies measured in Strasbourg |
-| Price coherence | The prices of both legs stay close to the median of the other exchanges monitored in Strasbourg (OKX, Bybit EU) |
+| Freshness | Valid books only (D11, D18), and for execution each book's last update received at most 500 ms after its exchange timestamp (D39) |
+| Price coherence | The prices of both legs stay within 100 bps of the median mid price of OKX and Bybit EU, monitored in Strasbourg (D39) |
 | Daily loss | 5 USDC of realised loss per day, excluding the revaluation of SOL |
 | Blocked direction | Wait for the other direction; Telegram alert after 24 hours; rebalancing by the owner only |
 | Leg left alone | Complete at market, otherwise undo; pause and alert; kill switch after two in 24 hours |
-| Kill switch | `/stop` on Telegram, accepted from the owner's chat only; automatic on a balance gap, an unresolved leg or a burst of API errors; restart by the owner only |
+| Kill switch | `/stop` on Telegram, accepted from the owner's chat only; automatic on a balance gap above 0.5 USDC, an unresolved leg or a burst of API errors (5 in 10 minutes); kept across a restart; restart by the owner only (`/resume`) |
 | Withdrawals | None from the engine before milestone 2.6 |
 | Activation | Real orders are switched on by the owner only |
 
@@ -113,7 +115,7 @@ to January 2027, on the Strasbourg server (`ovh`, D36).
 | **2.0 Framing** | 12-07 → 12-08 | This roadmap, D37, the specification updated | Claude, owner's approval |
 | **2.1 Accounts** | 12-07 → 12-12 | Keys done on 2026-12-07: Gate EU APIv4 key and Bullish HMAC key (trading), restricted to Strasbourg's IP, stored on the server (D36); read access checked. Capital deposited on 2026-12-07: about 100 USDC and 1.7652 SOL on each exchange. Done. | owner |
 | **2.2 Foundations** | 12-08 → 12-12 | Repository guardrails rewritten (order code allowed, but only behind the `live` mode). Phase 2 configuration and its validation. Private read access: balances, account fees, market rules. Market order details checked in the official documentation (Bullish `MKT`, Gate EU market buy in USDC, fee deduction, Gate EU's `slippage` field). Database ledger of orders, fills, positions and balances. Unit tests. Done on 2026-12-07 (D38): account check passed from Strasbourg. | Claude |
-| **2.3 Real positions** | 12-12 → 12-15 | Position loop (50 USDC, both directions, while book and capital allow). Both legs at once, handling of a leg left alone, balance reconciliation, risk manager, kill switch, Telegram commands and daily report. **The owner switches real orders on around 12-15.** | Claude, then owner |
+| **2.3 Real positions** | 12-12 → 12-15 | Position loop (50 USDC, both directions, while book and capital allow). Both legs at once, handling of a leg left alone, balance reconciliation, risk manager, kill switch, Telegram commands and daily report. Code done and values validated on 2026-12-07 (D39), deployed in `alert_only`. **The owner switches real orders on around 12-15.** | Claude, then owner |
 | **2.4 Test run** | 12-15 → 01-11 | Four weeks of real trading without intervention: daily Telegram report, weekly review of the measurements. | automatic, weekly review |
 | **2.5 Review** | around 01-12 | Phase 2 trading report; decision on transfers. | Claude, owner's decision |
 | **2.6 Automated transfers** | after the review | See [Transfers, second stage](#transfers-second-stage). | Claude, then owner |
@@ -166,9 +168,10 @@ size 500 USDC; details in D35): `SOL/USDC` between Bullish and Gate EU.
 
 - Market order details: read in the documentation at 2.2 (D38); the currency each fee
   is charged in is checked on the first real positions (2.3).
-- The execution freshness thresholds and the price-coherence band, from the latencies
-  measured in Strasbourg (2.3, with the position loop;
-  lag p50 / p99 over the reference run: Bullish 183 / 349 ms, Gate EU 112 / 352 ms).
+- The execution freshness threshold and the price-coherence band: set at 500 ms and
+  100 bps (D39), from the latencies measured in Strasbourg (lag p50 / p99 over the
+  reference run: Bullish 183 / 349 ms, Gate EU 112 / 352 ms); reviewed on the first
+  real positions.
 - The fill rate, the realised spread and the order-to-fill latency (2.4).
 - The transfer prerequisites and values (before 2.6).
 

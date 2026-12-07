@@ -4,7 +4,8 @@ opportunity: exactly one row and two Telegram messages), also replayed from a re
 recording.
 
 Needs ``ARB_TEST_DATABASE_URL`` (a role allowed to create databases); ``make vps-test``
-starts a throwaway PostgreSQL for it. Every test gets a fresh database.
+starts a throwaway PostgreSQL for it. Every test gets a fresh database (``dsn``,
+``conftest.py``).
 """
 
 from __future__ import annotations
@@ -14,13 +15,11 @@ import contextlib
 import dataclasses
 import os
 import re
-import uuid
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit
 
 import asyncpg
 import pytest
@@ -48,21 +47,6 @@ pytestmark = [
     pytest.mark.db,
     pytest.mark.skipif(not DATABASE_URL, reason="ARB_TEST_DATABASE_URL is not set"),
 ]
-
-
-@pytest.fixture
-async def dsn() -> AsyncIterator[str]:
-    """A fresh, empty database; dropped afterwards."""
-    name = f"arb_test_{uuid.uuid4().hex[:12]}"
-    admin = await asyncpg.connect(DATABASE_URL)
-    try:
-        await admin.execute(f"CREATE DATABASE {name}")
-        try:
-            yield urlsplit(DATABASE_URL)._replace(path=f"/{name}").geturl()
-        finally:
-            await admin.execute(f"DROP DATABASE IF EXISTS {name} WITH (FORCE)")
-    finally:
-        await admin.close()
 
 
 def connector(dsn: str) -> ConnectFn:
@@ -123,13 +107,14 @@ def writer_at(dsn: str, utc: datetime, metrics: Metrics | None = None) -> Storag
 async def test_migrations_are_applied_once(dsn: str) -> None:
     conn = await asyncpg.connect(dsn)
     try:
-        assert await apply_migrations(conn) == ["0001", "0002", "0003"]
+        assert await apply_migrations(conn) == ["0001", "0002", "0003", "0004"]
         assert await apply_migrations(conn) == []
         rows = await conn.fetch("SELECT version, name FROM schema_migrations ORDER BY version")
         assert [tuple(row) for row in rows] == [
             ("0001", "initial"),
             ("0002", "usdc_reference"),
             ("0003", "execution_ledger"),
+            ("0004", "execution_events"),
         ]
         for relation in (
             "opportunities",
@@ -144,6 +129,7 @@ async def test_migrations_are_applied_once(dsn: str) -> None:
             "exec_positions",
             "exec_orders",
             "exec_fills",
+            "exec_events",
         ):
             assert await conn.fetchval("SELECT to_regclass($1) IS NOT NULL", relation), relation
     finally:
@@ -175,7 +161,7 @@ async def test_usdc_migration_keeps_earlier_rows(dsn: str) -> None:
             " 'below_threshold', 5, 5000, now(), 32, 20, 2, 6, 0.05, 100000, 100320, 0.001,"
             " 0.001, 10, 10, 0.1, 12, 'profitability')"
         )
-        assert await apply_migrations(conn) == ["0002", "0003"]
+        assert await apply_migrations(conn) == ["0002", "0003", "0004"]
         row = await conn.fetchrow(
             "SELECT symbol, min_net_profit_usdc, reference_size_usdc, net_profit_usdc_at_max,"
             " max_profit_usdc FROM opportunities"

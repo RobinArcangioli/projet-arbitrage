@@ -17,8 +17,24 @@ import yaml
 
 from arbitrage.alerts.sender import TelegramSender
 from arbitrage.clock import ManualClock
-from arbitrage.config import AppConfig, ConnectorSection, ExchangeId, Secrets
-from arbitrage.engine.types import OpportunityClosed, OpportunityOpened
+from arbitrage.config import (
+    AppConfig,
+    ConnectorSection,
+    ExchangeId,
+    ExecutionSection,
+    PriceCoherenceSection,
+    Secrets,
+)
+from arbitrage.engine.economics import trade_economics
+from arbitrage.engine.types import Fill, OpportunityClosed, OpportunityOpened
+from arbitrage.execution.decision import Plan
+from arbitrage.execution.orders import (
+    OrderRequest,
+    OrderResult,
+    OrderStatus,
+    Side,
+    TradeFill,
+)
 from arbitrage.fees import ExchangeFees, FeeSchedule
 from arbitrage.models import (
     BookLevel,
@@ -320,3 +336,110 @@ async def drain(sender: TelegramSender, within_s: float = 5.0) -> None:
 async def unreachable_database() -> asyncpg.Connection:
     """``StorageWriter`` connect function for tests without PostgreSQL."""
     raise OSError("connection refused")
+
+
+# -- execution (phase 2) -----------------------------------------------------------------
+
+# The shipped link (D35-D39): SOL/USDC between Bullish and Gate EU.
+EXECUTION = ExecutionSection(
+    symbol="SOL/USDC",
+    exchanges=(ExchangeId.BULLISH, ExchangeId.GATEEU),
+    allocation_usdc=Decimal(200),
+    position_usdc=Decimal(50),
+    min_net_profit_bps=Decimal(15),
+    daily_loss_limit_usdc=Decimal(5),
+    blocked_alert_after_h=Decimal(24),
+    price_coherence=PriceCoherenceSection(reference_exchanges=(ExchangeId.OKX, ExchangeId.BYBITEU)),
+)
+
+
+def make_plan(
+    buy: str = "bullish",
+    sell: str = "gateeu",
+    *,
+    quantity: str = "0.5",
+    buy_price: str = "100",
+    sell_price: str = "101",
+    at_utc_ns: int = 1_700_000_000 * 10**9,
+) -> Plan:
+    """A position decided at these prices (one level each side), fees 0.1 % per leg."""
+    amount = Decimal(quantity)
+    economics = trade_economics(
+        Fill(amount, amount * Decimal(buy_price), 1),
+        Fill(amount, amount * Decimal(sell_price), 1),
+        buy_fee_rate=Decimal("0.001"),
+        sell_fee_rate=Decimal("0.001"),
+        rebalancing_cost_bps=Decimal(0),
+    )
+    mid = (Decimal(buy_price) + Decimal(sell_price)) / 2
+    return Plan("SOL/USDC", buy, sell, economics, mid, 0, at_utc_ns)
+
+
+class FakeGateway:
+    """OrderGateway double: each order takes the next scripted status (the last one
+    repeats) and fills entirely at ``price`` without fee; ``raise`` raises instead."""
+
+    def __init__(self, exchange: str, price: str, *script: str) -> None:
+        self.exchange = ExchangeId(exchange)
+        self.price = Decimal(price)
+        self.script = list(script) or ["filled"]
+        self.requests: list[OrderRequest] = []
+        self.sessions = 0
+        self.closed = False
+
+    async def place(self, request: OrderRequest, client_order_id: str) -> OrderResult:
+        self.requests.append(request)
+        step = self.script.pop(0) if len(self.script) > 1 else self.script[0]
+        if step == "raise":
+            raise RuntimeError("connection lost")
+        status = OrderStatus(step)
+        fills: tuple[TradeFill, ...] = ()
+        if status in (OrderStatus.FILLED, OrderStatus.PARTIALLY_FILLED):
+            quantity = request.quantity if status is OrderStatus.FILLED else request.quantity / 2
+            fills = (
+                TradeFill(
+                    trade_id=f"t{len(self.requests)}",
+                    at_utc_ms=1_700_000_000_000,
+                    price=self.price,
+                    quantity=quantity,
+                    fee=Decimal(0),
+                    fee_currency="USDC",
+                    is_taker=True,
+                ),
+            )
+        return OrderResult(
+            exchange=self.exchange,
+            symbol="SOL/USDC",
+            request=request,
+            client_order_id=client_order_id,
+            status=status,
+            sent_utc_ns=1_700_000_000 * 10**9,
+            exchange_order_id=f"o{len(self.requests)}",
+            acknowledged_utc_ns=1_700_000_000 * 10**9 + 20_000_000,
+            finished_utc_ns=1_700_000_000 * 10**9 + 40_000_000,
+            fills=fills,
+            average_price=self.price if fills else None,
+            error="refused" if status is OrderStatus.REJECTED else None,
+            requested_quote=request.quote if request.side is Side.BUY else None,
+        )
+
+    async def refresh_session(self) -> None:
+        self.sessions += 1
+
+    async def close(self) -> None:
+        self.closed = True
+
+
+class CollectedAlerts:
+    """AlertQueue double: keeps every (text, kind) submitted."""
+
+    def __init__(self) -> None:
+        self.sent: list[tuple[str, str]] = []
+
+    def submit(self, text: str, kind: str) -> bool:
+        self.sent.append((text, kind))
+        return True
+
+    @property
+    def texts(self) -> list[str]:
+        return [text for text, _ in self.sent]

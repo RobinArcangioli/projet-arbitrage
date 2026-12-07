@@ -13,7 +13,11 @@ Official reference (Bot API, https://core.telegram.org/bots/api):
 * sendMessage (#sendmessage): ``chat_id`` and ``text``, 1-4096 characters after entities
   parsing. Messages are sent as plain text (no ``parse_mode``): nothing needs escaping;
 * getMe (#getme) and getUpdates (#getupdates, does not work while a webhook is set;
-  updates are kept up to 24 hours) are used by the ``chat-id`` helper.
+  updates are kept up to 24 hours) are used by the ``chat-id`` helper; getUpdates also
+  reads the owner's commands in ``live`` mode (``execution/commands.py``): ``offset``
+  "Must be greater by one than the highest among the identifiers of previously received
+  updates", a negative offset retrieves the last updates and "All previous updates will
+  be forgotten", ``timeout`` "Timeout in seconds for long polling", ``allowed_updates``.
 """
 
 from __future__ import annotations
@@ -108,16 +112,29 @@ class TelegramClient:
         result: dict[str, Any] = await self._call("getMe", {})
         return result
 
-    async def get_updates(self) -> list[dict[str, Any]]:
-        result: list[dict[str, Any]] = await self._call("getUpdates", {})
+    async def get_updates(
+        self, *, offset: int | None = None, timeout_s: int = 0
+    ) -> list[dict[str, Any]]:
+        payload: dict[str, Any] = {"timeout": timeout_s, "allowed_updates": ["message"]}
+        if offset is not None:
+            payload["offset"] = offset
+        # Long polling: the request lasts up to timeout_s.
+        result: list[dict[str, Any]] = await self._call(
+            "getUpdates", payload, timeout_s=timeout_s + 10
+        )
         return result
 
     async def aclose(self) -> None:
         await self._http.aclose()
 
-    async def _call(self, method: str, payload: dict[str, Any]) -> Any:
+    async def _call(
+        self, method: str, payload: dict[str, Any], *, timeout_s: float | None = None
+    ) -> Any:
         try:
-            response = await self._http.post(method, json=payload)
+            if timeout_s is None:
+                response = await self._http.post(method, json=payload)
+            else:
+                response = await self._http.post(method, json=payload, timeout=timeout_s)
         except httpx.HTTPError as exc:
             # The exception text may contain the request URL, hence the token.
             raise TelegramTransientError(

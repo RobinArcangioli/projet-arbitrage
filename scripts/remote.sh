@@ -174,11 +174,33 @@ require_env() {
     }
 }
 
+# app.mode in config/config.yaml (the copy deployed).
+live_mode() {
+    grep -Eq '^[[:space:]]+mode:[[:space:]]*live([[:space:]]|$)' "$ROOT/config/config.yaml"
+}
+
+# Server that sends the real orders: the one monitoring the execution link (D36).
+execution_server() {
+    (cd "$ROOT" && uv run --frozen --quiet python -c 'from pathlib import Path
+from arbitrage.config import load_config
+print(load_config(Path("config/config.yaml")).execution_server or "")')
+}
+
 cmd_deploy() {
     cmd_sync
     require_env
+    # The engine gets the exchange keys in live mode only (docs/DECISIONS.md D39).
+    local keys=""
+    if live_mode && [ "$(execution_server)" = "$VPS" ]; then
+        remote "test -f ~/$EXCHANGE_KEYS_FILE" || {
+            echo "Live mode, but no keys file ~/$EXCHANGE_KEYS_FILE on the server." >&2
+            exit 1
+        }
+        keys="ARB_EXCHANGE_KEYS_FILE=\$HOME/$EXCHANGE_KEYS_FILE"
+        info "LIVE mode: real orders on the execution link; the engine gets the exchange keys"
+    fi
     info "Building and starting the stack (revision $(revision))"
-    remote "$REMOTE_SUDO env GIT_REVISION=$(revision) ARB_SERVER=$VPS \
+    remote "$REMOTE_SUDO env GIT_REVISION=$(revision) ARB_SERVER=$VPS $keys \
         COMPOSE_PROFILES=$REMOTE_PROFILES docker compose up -d --build --remove-orphans"
     compose ps
 }

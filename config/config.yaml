@@ -4,7 +4,7 @@
 
 app:
   log_level: INFO            # DEBUG | INFO | WARNING | ERROR
-  mode: alert_only           # alert_only | live (real orders: refused until milestone 2.3)
+  mode: alert_only           # alert_only | live (real orders on the execution link: owner only)
 
 http:
   host: 0.0.0.0              # inside the container; published on 127.0.0.1 only by compose
@@ -86,8 +86,8 @@ detection:
 fees_file: fees.yaml
 
 # Phase 2: real execution on one link (docs/PHASE2_ROADMAP.md, docs/DECISIONS.md D35 to
-# D38). Read by the account check (make vps-account-check) from milestone 2.2. Orders are
-# sent only in app.mode live, which is refused until milestone 2.3. Amounts in USDC.
+# D39). Read by the account check (make vps-account-check). Orders are sent only in
+# app.mode live, switched on by the owner (README, "Phase 2 execution"). Amounts in USDC.
 execution:
   symbol: SOL/USDC
   exchanges: [bullish, gateeu]       # both monitored by Strasbourg, which sends the orders
@@ -99,6 +99,18 @@ execution:
   leg_alone_kill_switch:             # one leg filled, the other not (complete or undo first)
     max_events: 2
     window_h: 24
+    pause_min: 30                    # each event pauses the link this long
+  api_errors_kill_switch:            # orders rejected or unanswered
+    max_errors: 5
+    window_min: 10
+  max_lag_ms: 500                    # both books' last update this fresh (p99 about 350 ms)
+  price_coherence:                   # both legs near the median mid of these exchanges
+    reference_exchanges: [okx, bybiteu]
+    max_deviation_bps: 100
+  balance_tolerance_usdc: 0.5        # expected vs read balances, beyond: kill switch
+  reconcile_interval_s: 60           # balances read after each position and this often
+  order_timeout_s: 10                # final state unknown after this: kill switch
+  daily_report_hour_utc: 7           # Telegram report on the previous UTC day
 
 alerts:
   telegram:                          # token and chat id: TELEGRAM_* in .env

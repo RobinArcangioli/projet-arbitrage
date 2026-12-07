@@ -182,9 +182,12 @@ def test_yaml_floats_are_parsed_as_exact_decimals(tmp_path: Path) -> None:
     assert config.detection.rebalancing_cost_bps == Decimal("0.1")  # not 0.1000000000000000055
 
 
-def test_live_mode_is_refused_until_milestone_2_3(tmp_path: Path) -> None:
-    with pytest.raises(ConfigError, match=r"app\.mode: .*'live' is not available yet"):
+def test_live_mode_needs_the_execution_section(tmp_path: Path) -> None:
+    # D39: real orders only on the execution link.
+    with pytest.raises(ConfigError, match=r"'live' needs an execution section"):
         _load(tmp_path, config_dict(app={"mode": "live"}))
+    config = _load(tmp_path, {**_execution_config(), "app": {"mode": "live"}})
+    assert config.app.mode is RunMode.LIVE
 
 
 def test_there_is_no_paper_mode(tmp_path: Path) -> None:
@@ -201,11 +204,13 @@ EXECUTION = {
     "min_net_profit_bps": 15,
     "daily_loss_limit_usdc": 5,
     "blocked_alert_after_h": 24,
+    "price_coherence": {"reference_exchanges": ["okx"]},
 }
 EXECUTION_EXCHANGES = {
     "binance": {"enabled": True, "server": "sg"},
     "bullish": {"enabled": True, "server": "ovh"},
     "gateeu": {"enabled": True, "server": "ovh"},
+    "okx": {"enabled": True, "server": "ovh"},
 }
 
 
@@ -228,6 +233,12 @@ def test_shipped_execution_section() -> None:
     assert execution.allocation_usdc == Decimal(200)
     assert execution.position_usdc == Decimal(50)
     assert config.execution_server == "ovh"  # D36
+    # D39: execution guards.
+    assert execution.max_lag_ms == Decimal(500)
+    assert execution.price_coherence.reference_exchanges == (ExchangeId.OKX, ExchangeId.BYBITEU)
+    assert execution.price_coherence.max_deviation_bps == Decimal(100)
+    assert execution.leg_alone_kill_switch.pause_min == Decimal(30)
+    assert (execution.api_errors_kill_switch.max_errors, execution.daily_report_hour_utc) == (5, 7)
     # The section is valid on every server, though only Strasbourg executes.
     assert load_config(SHIPPED_CONFIG, server="sg").execution_server == "ovh"
 
@@ -244,11 +255,17 @@ def test_execution_section_is_optional(tmp_path: Path) -> None:
         ({"symbol": "SOL/USDT"}, r"execution\.symbol: .*SOL/USDC"),
         ({"symbol": "DOGE/USDC"}, r"DOGE is not in assets"),
         ({"exchanges": ["bullish", "bullish"]}, r"two different exchanges"),
-        ({"exchanges": ["bullish", "okx"]}, r"okx is not enabled"),
+        ({"exchanges": ["bullish", "bybiteu"]}, r"bybiteu is not enabled"),
         ({"exchanges": ["bullish", "binance"]}, r"monitored by the same server"),
         ({"position_usdc": 101}, r"at most half of allocation_usdc"),
         ({"min_net_profit_bps": 5}, r"must be >= detection\.min_net_profit_bps"),
         ({"allocation_usdc": 0}, r"execution\.allocation_usdc"),
+        ({"price_coherence": {"reference_exchanges": []}}, r"at least 1 item"),
+        ({"price_coherence": {"reference_exchanges": ["gateeu"]}}, r"one of the link's"),
+        ({"price_coherence": {"reference_exchanges": ["binance"]}}, r"enabled on the link's"),
+        ({"price_coherence": {"reference_exchanges": ["coinbase"]}}, r"price_coherence"),
+        ({"daily_report_hour_utc": 24}, r"daily_report_hour_utc"),
+        ({"max_lag_ms": 0}, r"max_lag_ms"),
     ],
 )
 def test_invalid_execution_section(tmp_path: Path, change: dict[str, Any], message: str) -> None:

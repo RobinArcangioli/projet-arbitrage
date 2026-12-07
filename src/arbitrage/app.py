@@ -3,6 +3,10 @@
 Data flow (specification section 5.3): connectors -> dispatcher -> book store -> detection
 engine -> sinks (logs, Telegram alerts, PostgreSQL). Telegram and PostgreSQL sit behind
 their own queues: neither can slow down the reception of market data.
+
+In ``live`` mode (phase 2, D39) the execution engine also follows the book changes of its
+link and sends real orders; the owner's Telegram commands are read. In ``alert_only``
+mode no exchange key is read and no execution object exists.
 """
 
 from __future__ import annotations
@@ -25,9 +29,12 @@ from arbitrage.clock import NS_PER_S, Clock, SystemClock
 from arbitrage.config import AppConfig, Settings
 from arbitrage.connectors.base import MarketDataConnector, MarketDataSink
 from arbitrage.connectors.factory import build_connectors
-from arbitrage.dispatcher import MarketDataDispatcher
+from arbitrage.dispatcher import BookListener, MarketDataDispatcher
 from arbitrage.engine.detector import DetectionEngine
 from arbitrage.engine.sink import FanOutSink, LoggingSink, OpportunitySink
+from arbitrage.execution.commands import TelegramCommands, UpdatesApi
+from arbitrage.execution.engine import ExecutionEngine
+from arbitrage.execution.factory import build_execution
 from arbitrage.health import HealthReporter, HttpServer
 from arbitrage.logs import get_logger
 from arbitrage.market_registry import MarketRegistry
@@ -43,6 +50,21 @@ ConnectorBuilder = Callable[[AppConfig, MarketDataSink, Clock], list[MarketDataC
 # Time allowed at shutdown to send the queued alerts and write the buffered rows (the
 # container's stop grace period is 30 s, see docker-compose.yml).
 FLUSH_TIMEOUT_S = 10.0
+
+
+class BookListeners:
+    """Forwards every book change to several listeners; one failing does not stop the
+    others."""
+
+    def __init__(self, listeners: list[BookListener]) -> None:
+        self._listeners = listeners
+
+    def on_book_changed(self, exchange: str, symbol: str) -> None:
+        for listener in self._listeners:
+            try:
+                listener.on_book_changed(exchange, symbol)
+            except Exception:
+                _log.exception("book_listener_failed", listener=type(listener).__name__)
 
 
 class Application:
@@ -116,8 +138,35 @@ class Application:
             sink=FanOutSink(sinks),
             metrics=self.metrics,
         )
+        self.execution: ExecutionEngine | None = None
+        self.commands: TelegramCommands | None = None
+        listeners: list[BookListener] = [self.engine]
+        if config.executes:
+            self.execution = build_execution(
+                settings,
+                store=self.store,
+                markets=self.markets,
+                clock=self.clock,
+                alerts=self.sender,
+                connect=database
+                or postgres_connector(
+                    config.storage.postgres, secrets.postgres_password.get_secret_value()
+                ),
+            )
+            listeners.append(self.execution)
+            if isinstance(api, UpdatesApi):
+                self.commands = TelegramCommands(
+                    api,  # unprefixed: reads updates only
+                    secrets.telegram_chat_id.get_secret_value(),
+                    self.execution.command,
+                    self.sender,
+                )
         self.dispatcher = MarketDataDispatcher(
-            self.store, self.metrics, self.markets, listener=self.engine, events=self.storage
+            self.store,
+            self.metrics,
+            self.markets,
+            listener=BookListeners(listeners),
+            events=self.storage,
         )
         self.connectors = connector_builder(config, self.dispatcher, self.clock)
         for connector in self.connectors:
@@ -141,7 +190,11 @@ class Application:
             clock=self.clock,
             markets=self.markets,
             mode=config.app.mode.value,
-            extras={"telegram": self.sender.state, "storage": self.storage.state},
+            extras={
+                "telegram": self.sender.state,
+                "storage": self.storage.state,
+                **({"execution": self.execution.health} if self.execution else {}),
+            },
         )
         self.http = HttpServer(
             host=config.http.host,
@@ -171,6 +224,7 @@ class Application:
             asyncio.create_task(self.storage.run(), name="storage-writer"),
         ]
         timers = [
+            *self._execution_tasks(),
             asyncio.create_task(self.engine.run(), name="engine-ticks"),
             asyncio.create_task(self.sampler.run(), name="spread-sampler"),
             asyncio.create_task(self.system_alerts.run(), name="system-alerts"),
@@ -186,7 +240,10 @@ class Application:
         finally:
             _log.info("service_stopping")
             # 1. Close the opportunities in progress first, while the books are still
-            #    valid: their closing alerts and rows are queued.
+            #    valid: their closing alerts and rows are queued. A position in progress
+            #    is finished first (no new one is started).
+            if self.execution is not None:
+                await self.execution.close()
             for task in timers:
                 task.cancel()
             await asyncio.gather(*timers, return_exceptions=True)
@@ -213,6 +270,14 @@ class Application:
             await self.telegram_api.aclose()
             await self.http.stop()
             _log.info("service_stopped")
+
+    def _execution_tasks(self) -> list[asyncio.Task[None]]:
+        tasks = []
+        if self.execution is not None:
+            tasks.append(asyncio.create_task(self.execution.run(), name="execution"))
+        if self.commands is not None:
+            tasks.append(asyncio.create_task(self.commands.run(), name="telegram-commands"))
+        return tasks
 
     def _started_message(self, fees_to_verify: list[str]) -> str:
         config = self.settings.config
