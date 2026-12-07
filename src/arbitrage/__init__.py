@@ -1,6 +1,9 @@
-"""Cross-exchange crypto arbitrage monitor (phase 1: market data, detection, alerts only).
+"""Cross-exchange crypto arbitrage: market data, detection and alerts (phase 1), real
+execution on one link (phase 2, docs/PHASE2_ROADMAP.md).
 
-This package never places orders and never uses private API keys.
+Private API keys are used only in ``arbitrage.execution`` (``credentials``), and orders are
+sent only from that package, in ``app.mode`` ``live``. No withdrawal is ever sent before
+milestone 2.6 (tests/unit/test_execution_guardrails.py).
 """
 
 import os

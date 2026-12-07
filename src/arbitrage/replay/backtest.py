@@ -289,6 +289,8 @@ def replay_config(
         for exchange in chosen_exchanges
     }
     data["servers"], data["server"] = {}, None
+    # A replay detects only: the execution link of phase 2 (D37) plays no part in it.
+    data["execution"] = None
     data["assets"] = assets
     data["detection"]["order_book_depth"] = header.depth
     try:

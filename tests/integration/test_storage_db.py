@@ -29,6 +29,7 @@ from arbitrage.clock import NS_PER_S
 from arbitrage.engine.types import OpportunityKey
 from arbitrage.metrics import Metrics
 from arbitrage.models import ConnectorEvent, ConnectorEventKind, InvalidationReason
+from arbitrage.storage import ledger
 from arbitrage.storage.migrate import apply_migrations, available_migrations
 from arbitrage.storage.records import utc_datetime
 from arbitrage.storage.writer import ConnectFn, StorageWriter
@@ -122,10 +123,14 @@ def writer_at(dsn: str, utc: datetime, metrics: Metrics | None = None) -> Storag
 async def test_migrations_are_applied_once(dsn: str) -> None:
     conn = await asyncpg.connect(dsn)
     try:
-        assert await apply_migrations(conn) == ["0001", "0002"]
+        assert await apply_migrations(conn) == ["0001", "0002", "0003"]
         assert await apply_migrations(conn) == []
         rows = await conn.fetch("SELECT version, name FROM schema_migrations ORDER BY version")
-        assert [tuple(row) for row in rows] == [("0001", "initial"), ("0002", "usdc_reference")]
+        assert [tuple(row) for row in rows] == [
+            ("0001", "initial"),
+            ("0002", "usdc_reference"),
+            ("0003", "execution_ledger"),
+        ]
         for relation in (
             "opportunities",
             "spread_pairs",
@@ -135,6 +140,10 @@ async def test_migrations_are_applied_once(dsn: str) -> None:
             "opportunity_summary",
             "opportunity_summary_by_asset",
             "opportunity_max_net_bps_distribution",
+            "exec_balances",
+            "exec_positions",
+            "exec_orders",
+            "exec_fills",
         ):
             assert await conn.fetchval("SELECT to_regclass($1) IS NOT NULL", relation), relation
     finally:
@@ -166,7 +175,7 @@ async def test_usdc_migration_keeps_earlier_rows(dsn: str) -> None:
             " 'below_threshold', 5, 5000, now(), 32, 20, 2, 6, 0.05, 100000, 100320, 0.001,"
             " 0.001, 10, 10, 0.1, 12, 'profitability')"
         )
-        assert await apply_migrations(conn) == ["0002"]
+        assert await apply_migrations(conn) == ["0002", "0003"]
         row = await conn.fetchrow(
             "SELECT symbol, min_net_profit_usdc, reference_size_usdc, net_profit_usdc_at_max,"
             " max_profit_usdc FROM opportunities"
@@ -430,5 +439,126 @@ async def test_dashboard_queries_run_on_the_schema(dsn: str) -> None:
             async with conn.transaction(readonly=True):
                 rows = await conn.fetch(expand_grafana_macros(raw_sql))
             assert rows, title
+    finally:
+        await conn.close()
+
+
+async def test_execution_ledger_records_a_position(dsn: str) -> None:
+    """Milestone 2.2 ledger (migration 0003): balances, one position, its two legs (one
+    Gate EU market buy given in USDC, D37), fills recorded once, the position closed."""
+    at = datetime(2026, 12, 8, 10, 0, tzinfo=UTC)
+
+    @dataclasses.dataclass(frozen=True)
+    class Bal:
+        asset: str
+        free: Decimal
+        locked: Decimal
+
+    conn = await asyncpg.connect(dsn, server_settings={"timezone": "UTC"})
+    try:
+        await apply_migrations(conn)
+        assert (
+            await ledger.record_balances(
+                conn,
+                "gateeu",
+                [Bal("USDC", D("108.46515"), D(0)), Bal("SOL", D("1.765233"), D(0))],
+                read_at=at,
+                source="check",
+            )
+            == 2
+        )
+        position_id = await ledger.open_position(
+            conn,
+            ledger.PositionOpened(
+                symbol="SOL/USDC",
+                buy_exchange="gateeu",
+                sell_exchange="bullish",
+                quantity=D("0.819"),
+                decided_at=at,
+                detected_net_bps=D("18.4"),
+                detected_buy_vwap=D("60.95"),
+                detected_sell_vwap=D("61.12"),
+            ),
+        )
+        buy_id = await ledger.record_order(
+            conn,
+            ledger.OrderSent(
+                position_id,
+                "leg",
+                "gateeu",
+                "SOL/USDC",
+                "buy",
+                "t-1",
+                at,
+                requested_quote=D("49.92"),
+            ),
+        )
+        sell_id = await ledger.record_order(
+            conn,
+            ledger.OrderSent(
+                position_id,
+                "leg",
+                "bullish",
+                "SOL/USDC",
+                "sell",
+                "2",
+                at,
+                requested_quantity=D("0.819"),
+            ),
+        )
+        with pytest.raises(ValueError, match="either a quantity or a quote amount"):
+            await ledger.record_order(
+                conn, ledger.OrderSent(position_id, "leg", "gateeu", "SOL/USDC", "buy", "t-2", at)
+            )
+        with pytest.raises(asyncpg.UniqueViolationError):  # same client order id
+            await ledger.record_order(
+                conn,
+                ledger.OrderSent(
+                    position_id,
+                    "leg",
+                    "gateeu",
+                    "SOL/USDC",
+                    "buy",
+                    "t-1",
+                    at,
+                    requested_quote=D(1),
+                ),
+            )
+        fill = ledger.Fill("9001", at, D("60.95"), D("0.819"), D("0.000819"), "SOL", True)
+        assert await ledger.record_fill(conn, buy_id, fill) is True
+        assert await ledger.record_fill(conn, buy_id, fill) is False  # recorded once
+        await ledger.update_order(
+            conn,
+            buy_id,
+            ledger.OrderState(
+                "filled",
+                exchange_order_id="g-1",
+                finished_at=at,
+                filled_quantity=D("0.819"),
+                fee=D("0.000819"),
+                fee_currency="SOL",
+            ),
+        )
+        await ledger.update_order(conn, buy_id, ledger.OrderState("filled", error=None))
+        await ledger.update_order(conn, sell_id, ledger.OrderState("rejected", error="halted"))
+        await ledger.close_position(
+            conn, position_id, status="undone", closed_at=at, note="sell leg rejected"
+        )
+        order = await conn.fetchrow(
+            "SELECT status, exchange_order_id, filled_quantity, fee_currency"
+            " FROM exec_orders WHERE id = $1",
+            buy_id,
+        )
+        assert order is not None
+        assert tuple(order) == ("filled", "g-1", D("0.819"), "SOL")  # kept by COALESCE
+        position = await conn.fetchrow(
+            "SELECT status, closed_at, note FROM exec_positions WHERE id = $1", position_id
+        )
+        assert position is not None
+        assert tuple(position) == ("undone", at, "sell leg rejected")
+        with pytest.raises(ValueError, match="cannot close a position as 'open'"):
+            await ledger.close_position(conn, position_id, status="open", closed_at=at)
+        with pytest.raises(asyncpg.CheckViolationError):
+            await conn.execute("UPDATE exec_orders SET side = 'short' WHERE id = $1", buy_id)
     finally:
         await conn.close()

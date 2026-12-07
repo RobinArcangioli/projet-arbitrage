@@ -21,7 +21,9 @@ with the server that monitors it ([Servers](#servers)):
 - Prometheus and Grafana show the state of the exchanges, the books, the spreads and the
   engine.
 
-**It never places orders and uses no private API key** (phase 1: alert only). USDC is the
+**The monitor never places orders and uses no private API key** (phase 1: alert only).
+Phase 2 code lives apart, in `src/arbitrage/execution/`: so far it only reads the two
+execution accounts ([Phase 2 account check](#phase-2-account-check), D38). USDC is the
 single reference currency: every amount is in USDC, and only identical `<asset>/USDC`
 markets are compared (D28).
 
@@ -32,7 +34,9 @@ markets are compared (D28).
 > transfers later): roadmap in [docs/PHASE2_ROADMAP.md](docs/PHASE2_ROADMAP.md); link
 > `SOL/USDC` between Bullish and Gate EU (D35), executed from Strasbourg (D36), 15 bps net,
 > market orders (D37). State on 2026-12-07:
-> [docs/SESSION_REPORT_2026-12-07.md](docs/SESSION_REPORT_2026-12-07.md).
+> [docs/SESSION_REPORT_2026-12-07.md](docs/SESSION_REPORT_2026-12-07.md). Milestone 2.2
+> (foundations: guardrails, configuration, read-only account check, ledger) done on
+> 2026-12-07 (D38); no real order before 2.3.
 
 Contents:
 - [Requirements](#requirements)
@@ -242,6 +246,7 @@ make vps-telegram-chat-id  # chats that wrote to the bot, with their id
 make vps-telegram-test     # Telegram test message with the server .env
 make vps-test        # ruff + mypy --strict + all offline and database tests, on the server
 make vps-test-live   # tests against the real exchanges, from the server
+make vps-account-check ARGS=--record  # phase 2 accounts: balances, fees, rules (read-only)
 make vps-bench       # detection engine time per book update, on the server
 make vps-netcut      # cut the engine's network for OUTAGE_S seconds (default 30)
 make vps-record DURATION=10m   # record raw market data on the server, detached from SSH
@@ -494,6 +499,36 @@ Reading the report:
 A replay is CPU-bound: about 3 times faster than real time on a desktop, about real time
 on a 2-vCPU server. Replay long recordings locally. Design: D16.
 
+### Phase 2 account check
+
+Phase 2 trades `SOL/USDC` between Bullish and Gate EU from Strasbourg
+([docs/PHASE2_ROADMAP.md](docs/PHASE2_ROADMAP.md)). The exchange keys are kept out of the
+repository and out of `.env`, in `~/.arbitrage-secrets/exchange-keys.env` on the server
+(directory 700, file 600). The server's own script `~/.arbitrage-secrets/enter-keys.sh`
+asks for each value at a hidden prompt and never shows it:
+
+```bash
+ssh -t ubuntu@vps-ovh bash .arbitrage-secrets/enter-keys.sh
+```
+
+The file holds `GATEEU_API_KEY`, `GATEEU_API_SECRET`, `BULLISH_HMAC_PUBLIC_KEY` and
+`BULLISH_HMAC_SECRET`. Until milestone 2.3 only the account check reads it, in a one-off
+container; the engine does not get the keys.
+
+```bash
+make vps-account-check VPS=ovh               # read-only report
+make vps-account-check VPS=ovh ARGS=--record # also writes the balances to exec_balances
+```
+
+For each exchange it shows the free and locked USDC and SOL, the account's own taker and
+maker fees, and the market rules (minimum quantity, steps, minimum notional, market
+orders), then the position's SOL quantity. Errors: a taker fee different from
+`config/fees.yaml`, market orders not accepted, less than one position of free USDC or
+SOL, a position below a market minimum. Warnings: less than half of the allocation,
+funds locked. Exit code 0 (no error), 1 (errors) or 2 (the check could not run: keys,
+configuration, exchange unreachable). The ledger tables (`exec_balances`,
+`exec_positions`, `exec_orders`, `exec_fills`) are described in D38.
+
 ## How detection works
 
 For each symbol and each ordered pair of exchanges (buy on A, sell on B, both
@@ -540,7 +575,7 @@ the container; after a change, run `docker compose restart engine` (`make vps-re
 | Key | Default | Meaning |
 |---|---|---|
 | `app.log_level` | `INFO` | `DEBUG`, `INFO`, `WARNING` or `ERROR`; logs are JSON lines on stdout |
-| `app.mode` | `alert_only` | the only mode accepted in phase 1 |
+| `app.mode` | `alert_only` | `alert_only`; `live` (real orders) is refused until milestone 2.3 |
 | `http.host`, `http.port` | `0.0.0.0`, `8100` | `/health` and `/metrics` inside the container (the port must match `docker-compose.yml`) |
 | `servers` | `ovh: Strasbourg`, `sg: Singapore` | servers (name of `servers/<name>.env`) and the label that heads their Telegram messages |
 | `exchanges.<id>.enabled` | see the file | `okx`, `bullish`, `gateeu`, `bybiteu`, `binance`, `mexc`, `bybit`; `phemex` and `kucoin` are suspended (`false`); `bitfinex`, `bitstamp`, `kraken`, `coinbase` and `whitebit` are excluded and refused when enabled ([docs/EXCLUDED_EXCHANGES.md](docs/EXCLUDED_EXCHANGES.md)) |
@@ -566,6 +601,12 @@ the container; after a change, run `docker compose restart engine` (`make vps-re
 | `detection.max_trade_size_usdc` | `50000` | cap of the maximum profitable size |
 | `detection.rebalancing_cost_bps` | `2` | amortised cost of rebalancing inventories, withdrawal fees included |
 | `fees_file` | `fees.yaml` | fee schedule, relative to the configuration file |
+| `execution.symbol`, `exchanges` | `SOL/USDC`, `[bullish, gateeu]` | phase 2 link (D35): a monitored `<asset>/USDC` market, two enabled exchanges of the same server; optional section (absent: no execution) |
+| `execution.allocation_usdc`, `position_usdc` | `200`, `50` | capital per exchange and position size (D37); two positions must fit the allocation |
+| `execution.min_net_profit_bps` | `15` | execution threshold, net at the position size; not below `detection.min_net_profit_bps` |
+| `execution.daily_loss_limit_usdc` | `5` | realised loss per day that stops execution (from 2.3) |
+| `execution.blocked_alert_after_h` | `24` | alert when a direction stays blocked by inventory this long (from 2.3) |
+| `execution.leg_alone_kill_switch.max_events`, `window_h` | `2`, `24` | legs left alone that trigger the kill switch (from 2.3) |
 | `alerts.telegram.send_on_open`, `send_on_close` | `true` | opening and closing alerts |
 | `alerts.telegram.cooldown_s` | `60` | no new opening alert for a pair within this after it closes |
 | `alerts.telegram.max_messages_per_minute` | `20` | sending rate limit |
@@ -649,7 +690,8 @@ sizes.
 
 Secrets and host ports only; see [step 3](#3-fill-in-env) and `.env.example`. A change
 needs the container to be recreated (`make up`, or `make vps-deploy` on a server).
-`docker compose restart` keeps the old values.
+`docker compose restart` keeps the old values. The exchange keys of phase 2 are not in
+`.env`: see [Phase 2 account check](#phase-2-account-check).
 
 ## Exchanges
 
@@ -756,8 +798,10 @@ make help        # every target
 ```
 
 The database tests (marked `db`) need `ARB_TEST_DATABASE_URL`; `make vps-test` runs them
-against a throwaway PostgreSQL. A guardrail test checks that the project contains no
-order-sending code and no private API key.
+against a throwaway PostgreSQL. A guardrail test (`tests/unit/test_execution_guardrails.py`,
+D38) keeps private API calls in `src/arbitrage/execution/` and key settings in its
+`credentials.py`, and refuses any order call (until milestone 2.3) and any withdrawal or
+transfer call (until 2.6).
 
 Project layout:
 
@@ -776,7 +820,9 @@ src/arbitrage/
                    pair evaluation, opportunity lifecycle, event-driven engine, sinks
   alerts/          Telegram client, send queue (rate limits), message templates,
                    opportunity alerts (cooldown), system alerts, CLI (test, chat-id)
-  storage/         PostgreSQL writer, records, spread sampler, migrations (SQL)
+  storage/         PostgreSQL writer, records, spread sampler, phase 2 ledger,
+                   migrations (SQL)
+  execution/       phase 2: keys (credentials.py), account reads, account check, CLI
   monitoring/      Grafana dashboards, generated in code
   replay/          recording format, recorder, replay of ccxt instances, player,
                    backtest (several thresholds), report, CLI

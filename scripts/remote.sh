@@ -22,6 +22,8 @@
 #                 and Grafana, empty runs the engine and PostgreSQL only
 #   GRAFANA_PORT, PROMETHEUS_PORT  their ports on the server (defaults: 3000, 9090)
 #   TUNNEL_GRAFANA_PORT, TUNNEL_PROMETHEUS_PORT  local ends of `tunnel` (13000, 19090)
+#   EXCHANGE_KEYS_FILE  private API keys of the execution exchanges on the server, relative
+#                 to the remote home (default: .arbitrage-secrets/exchange-keys.env, D36)
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -61,6 +63,7 @@ ENGINE_PORT="${ENGINE_PORT:-8100}"
 REMOTE_PROFILES="${REMOTE_PROFILES-monitoring}"
 GRAFANA_PORT="${GRAFANA_PORT:-3000}"
 PROMETHEUS_PORT="${PROMETHEUS_PORT:-9090}"
+EXCHANGE_KEYS_FILE="${EXCHANGE_KEYS_FILE:-.arbitrage-secrets/exchange-keys.env}"
 TEST_IMAGE="arbitrage-engine:test"
 TEST_DB="arbitrage-test-db"          # throwaway PostgreSQL for the database tests
 TEST_NETWORK="arbitrage-test"
@@ -292,6 +295,19 @@ replay_tool() {
         engine python -m arbitrage.replay $*"
 }
 
+cmd_account_check() {
+    # Read-only check of the execution accounts (milestone 2.2, D38): balances, account fees,
+    # market rules. The keys file stays on the server and reaches the container through
+    # --env-file only (never a command line, a log or the repository); .env gives
+    # POSTGRES_PASSWORD for --record, which writes the balances to the ledger.
+    build_engine
+    info "Checking the execution accounts from $VPS"
+    remote "test -f ~/$EXCHANGE_KEYS_FILE || { echo 'No keys file ~/$EXCHANGE_KEYS_FILE on the server' >&2; exit 2; }; \
+        $REMOTE_SUDO docker run --rm --network $NETWORK --env-file .env --env-file ~/$EXCHANGE_KEYS_FILE \
+        -e ARB_SERVER=$VPS -e ARB_CONFIG_PATH=/app/config/config.yaml -v \$PWD/config:/app/config:ro \
+        arbitrage-engine:local python -m arbitrage.execution check $*"
+}
+
 build_engine() {
     cmd_sync
     info "Building the engine image (revision $(revision))"
@@ -435,7 +451,7 @@ usage() {
     awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "$0"
     echo "Commands: check sync env-init env-edit deploy test test-live bench telegram-test"
     echo "          telegram-chat-id db-shell db-summary health metrics report"
-    echo "          run-report --start TIME|DURATION [--end TIME]"
+    echo "          run-report --start TIME|DURATION [--end TIME] account-check [--record]"
     echo "          grafana-check grafana-password tunnel"
     echo "          record [options] recordings record-stop replay FILE [options] pull-recording FILE"
     echo "          netcut [seconds] status logs down restart ssh"
@@ -470,6 +486,7 @@ main() {
         metrics) cmd_metrics ;;
         report) cmd_report ;;
         run-report) cmd_run_report "$@" ;;
+        account-check) cmd_account_check "$@" ;;
         netcut) cmd_netcut "$@" ;;
         grafana-check) cmd_grafana_check "$@" ;;
         grafana-password) cmd_grafana_password ;;

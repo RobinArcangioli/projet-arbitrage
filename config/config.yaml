@@ -4,7 +4,7 @@
 
 app:
   log_level: INFO            # DEBUG | INFO | WARNING | ERROR
-  mode: alert_only           # phase 1: the only allowed mode (no order is ever sent)
+  mode: alert_only           # alert_only | live (real orders: refused until milestone 2.3)
 
 http:
   host: 0.0.0.0              # inside the container; published on 127.0.0.1 only by compose
@@ -84,6 +84,21 @@ detection:
 
 # Trading fees per exchange, relative to this file (spec 6.3).
 fees_file: fees.yaml
+
+# Phase 2: real execution on one link (docs/PHASE2_ROADMAP.md, docs/DECISIONS.md D35 to
+# D38). Read by the account check (make vps-account-check) from milestone 2.2. Orders are
+# sent only in app.mode live, which is refused until milestone 2.3. Amounts in USDC.
+execution:
+  symbol: SOL/USDC
+  exchanges: [bullish, gateeu]       # both monitored by Strasbourg, which sends the orders
+  allocation_usdc: 200               # per exchange: 100 USDC + about 100 USDC of SOL (D37)
+  position_usdc: 50                  # same SOL quantity on both legs
+  min_net_profit_bps: 15             # net at the position size, trading fees included
+  daily_loss_limit_usdc: 5           # realised loss per UTC day, SOL revaluation excluded
+  blocked_alert_after_h: 24          # a direction blocked by the inventory this long: alert
+  leg_alone_kill_switch:             # one leg filled, the other not (complete or undo first)
+    max_events: 2
+    window_h: 24
 
 alerts:
   telegram:                          # token and chat id: TELEGRAM_* in .env

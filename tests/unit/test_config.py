@@ -182,10 +182,85 @@ def test_yaml_floats_are_parsed_as_exact_decimals(tmp_path: Path) -> None:
     assert config.detection.rebalancing_cost_bps == Decimal("0.1")  # not 0.1000000000000000055
 
 
-@pytest.mark.parametrize("mode", ["paper", "live"])
-def test_only_alert_only_mode_is_allowed(tmp_path: Path, mode: str) -> None:
-    with pytest.raises(ConfigError, match=r"app\.mode: .*only 'alert_only'"):
-        _load(tmp_path, config_dict(app={"mode": mode}))
+def test_live_mode_is_refused_until_milestone_2_3(tmp_path: Path) -> None:
+    with pytest.raises(ConfigError, match=r"app\.mode: .*'live' is not available yet"):
+        _load(tmp_path, config_dict(app={"mode": "live"}))
+
+
+def test_there_is_no_paper_mode(tmp_path: Path) -> None:
+    # D27: real orders directly, no paper mode.
+    with pytest.raises(ConfigError, match=r"app\.mode"):
+        _load(tmp_path, config_dict(app={"mode": "paper"}))
+
+
+EXECUTION = {
+    "symbol": "SOL/USDC",
+    "exchanges": ["bullish", "gateeu"],
+    "allocation_usdc": 200,
+    "position_usdc": 50,
+    "min_net_profit_bps": 15,
+    "daily_loss_limit_usdc": 5,
+    "blocked_alert_after_h": 24,
+}
+EXECUTION_EXCHANGES = {
+    "binance": {"enabled": True, "server": "sg"},
+    "bullish": {"enabled": True, "server": "ovh"},
+    "gateeu": {"enabled": True, "server": "ovh"},
+}
+
+
+def _execution_config(**execution: Any) -> dict[str, Any]:
+    return config_dict(
+        servers={"ovh": "Strasbourg", "sg": "Singapore"},
+        exchanges=EXECUTION_EXCHANGES,
+        execution={**EXECUTION, **execution},
+    )
+
+
+def test_shipped_execution_section() -> None:
+    config = load_config(SHIPPED_CONFIG)
+    execution = config.execution
+    assert execution is not None
+    assert execution.symbol == "SOL/USDC"
+    assert execution.asset == "SOL"
+    assert execution.exchanges == (ExchangeId.BULLISH, ExchangeId.GATEEU)
+    assert execution.min_net_profit_bps == Decimal(15)  # D37
+    assert execution.allocation_usdc == Decimal(200)
+    assert execution.position_usdc == Decimal(50)
+    assert config.execution_server == "ovh"  # D36
+    # The section is valid on every server, though only Strasbourg executes.
+    assert load_config(SHIPPED_CONFIG, server="sg").execution_server == "ovh"
+
+
+def test_execution_section_is_optional(tmp_path: Path) -> None:
+    config = _load(tmp_path, config_dict())
+    assert config.execution is None
+    assert config.execution_server is None
+
+
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        ({"symbol": "SOL/USDT"}, r"execution\.symbol: .*SOL/USDC"),
+        ({"symbol": "DOGE/USDC"}, r"DOGE is not in assets"),
+        ({"exchanges": ["bullish", "bullish"]}, r"two different exchanges"),
+        ({"exchanges": ["bullish", "okx"]}, r"okx is not enabled"),
+        ({"exchanges": ["bullish", "binance"]}, r"monitored by the same server"),
+        ({"position_usdc": 101}, r"at most half of allocation_usdc"),
+        ({"min_net_profit_bps": 5}, r"must be >= detection\.min_net_profit_bps"),
+        ({"allocation_usdc": 0}, r"execution\.allocation_usdc"),
+    ],
+)
+def test_invalid_execution_section(tmp_path: Path, change: dict[str, Any], message: str) -> None:
+    with pytest.raises(ConfigError, match=message):
+        _load(tmp_path, _execution_config(**change))
+
+
+def test_execution_symbol_skipped_on_an_exchange(tmp_path: Path) -> None:
+    data = _execution_config()
+    data["exchanges"]["bullish"] = {"enabled": True, "server": "ovh", "skip_assets": ["SOL"]}
+    with pytest.raises(ConfigError, match=r"SOL/USDC is skipped on bullish"):
+        _load(tmp_path, data)
 
 
 @pytest.mark.parametrize("currency", ["USDT", "USD", "EUR"])

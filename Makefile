@@ -139,7 +139,7 @@ REMOTE := scripts/remote.sh
 
 .PHONY: vps-check vps-env-init vps-env-edit vps-sync vps-deploy vps-test vps-test-live vps-bench \
 	vps-telegram-test vps-telegram-chat-id vps-db-shell vps-db-summary \
-	vps-health vps-metrics vps-report vps-run-report vps-netcut vps-ps vps-logs vps-restart vps-down vps-ssh \
+	vps-health vps-metrics vps-report vps-run-report vps-account-check vps-netcut vps-ps vps-logs vps-restart vps-down vps-ssh \
 	vps-grafana-check vps-grafana-password vps-tunnel \
 	vps-record vps-recordings vps-record-stop vps-replay vps-pull-recording
 vps-servers: ## VPS: list the servers (servers/*.env), marking the one in use
@@ -178,6 +178,8 @@ vps-report: ## VPS: latency, book update intervals, engine time, spreads, opport
 	@$(REMOTE) report
 vps-run-report: ## VPS: report on a live run (START=2026-11-25T17:41:38Z or START=12h, END=now)
 	@$(REMOTE) run-report --start $(or $(START),1h) $(if $(END),--end $(END)) $(ARGS)
+vps-account-check: ## VPS: read-only check of the execution accounts (ARGS=--record: balances to the ledger)
+	@$(REMOTE) account-check $(ARGS)
 vps-grafana-check: ## VPS: Prometheus targets, Grafana data sources, every dashboard query
 	@$(REMOTE) grafana-check
 vps-grafana-password: ## VPS: choose the Grafana admin password (asked here, hidden)

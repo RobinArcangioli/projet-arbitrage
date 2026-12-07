@@ -73,7 +73,9 @@ exchanges:
       taker 0.5 bps. "This fee schedule applies to all Bullish customers"; Bullish Europe
       uses the same order book. The "Token markets" (maker -1.5 bps, taker 2 bps) include
       LINK/USDC, SUI/USDC, NEAR/USDC and AVAX/USDC (overrides below). "The trading fee(s)
-      presented at the time of trading ... take precedence".
+      presented at the time of trading ... take precedence". Confirmed on the account
+      on 2026-12-07 (GET /v1/accounts/trading-accounts, tradeFeeRate of SOLUSDC's fee
+      group 5: taker 0.00005, maker 0; make vps-account-check, D38).
     markets:
       LINK/USDC: { taker: 0.0002, maker: -0.00015, source: "https://support.exchange.bullish.com/servicedesk/customer/portal/1/article/9373547", verified: 2026-12-05 }
       SUI/USDC:  { taker: 0.0002, maker: -0.00015, source: "https://support.exchange.bullish.com/servicedesk/customer/portal/1/article/9373547", verified: 2026-12-05 }
@@ -90,7 +92,8 @@ exchanges:
       0.1 %. GET https://api.gateeu.com/api/v4/spot/currency_pairs shows ``fee`` "0.2" on
       the 13 <asset>_USDC pairs, a field documented as "Trading fee rate(deprecated)"
       (https://www.gate.com/en-eu/docs/developers/apiv4/); the account's own rates come from
-      GET /wallet/fee, which needs an API key. Not applied: GT discount.
+      GET /wallet/fee, which needs an API key: taker 0.001, maker 0.001 on the account on
+      2026-12-07 (make vps-account-check, D38). Not applied: GT discount.
 
   bybiteu:
     taker: 0.0025

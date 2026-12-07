@@ -111,8 +111,8 @@ to January 2027, on the Strasbourg server (`ovh`, D36).
 | Milestone | Dates | Content | Who |
 |---|---|---|---|
 | **2.0 Framing** | 12-07 → 12-08 | This roadmap, D37, the specification updated | Claude, owner's approval |
-| **2.1 Accounts** | 12-07 → 12-12 | Keys done on 2026-12-07: Gate EU APIv4 key and Bullish HMAC key (trading), restricted to Strasbourg's IP, stored on the server (D36); read access checked. To do: deposit the capital, 100 USDC and about 100 USDC of SOL on each exchange. | owner |
-| **2.2 Foundations** | 12-08 → 12-12 | Repository guardrails rewritten (order code allowed, but only behind the `live` mode). Phase 2 configuration and its validation. Private read access: balances, account fees, market rules. Market order details checked in the official documentation (Bullish `MKT`, Gate EU market buy in USDC, fee deduction, Gate EU's `slippage` field). Database ledger of orders, fills, positions and balances. Unit tests. | Claude |
+| **2.1 Accounts** | 12-07 → 12-12 | Keys done on 2026-12-07: Gate EU APIv4 key and Bullish HMAC key (trading), restricted to Strasbourg's IP, stored on the server (D36); read access checked. Capital deposited on 2026-12-07: about 100 USDC and 1.7652 SOL on each exchange. Done. | owner |
+| **2.2 Foundations** | 12-08 → 12-12 | Repository guardrails rewritten (order code allowed, but only behind the `live` mode). Phase 2 configuration and its validation. Private read access: balances, account fees, market rules. Market order details checked in the official documentation (Bullish `MKT`, Gate EU market buy in USDC, fee deduction, Gate EU's `slippage` field). Database ledger of orders, fills, positions and balances. Unit tests. Done on 2026-12-07 (D38): account check passed from Strasbourg. | Claude |
 | **2.3 Real positions** | 12-12 → 12-15 | Position loop (50 USDC, both directions, while book and capital allow). Both legs at once, handling of a leg left alone, balance reconciliation, risk manager, kill switch, Telegram commands and daily report. **The owner switches real orders on around 12-15.** | Claude, then owner |
 | **2.4 Test run** | 12-15 → 01-11 | Four weeks of real trading without intervention: daily Telegram report, weekly review of the measurements. | automatic, weekly review |
 | **2.5 Review** | around 01-12 | Phase 2 trading report; decision on transfers. | Claude, owner's decision |
@@ -160,13 +160,14 @@ size 500 USDC; details in D35): `SOL/USDC` between Bullish and Gate EU.
   0.01 USDC, market orders limited to 5 % slippage (`slippage` field).
 - Bullish `SOLUSDC`: minimum 0.1 SOL, quantity precision 7 decimals, price step
   0.001 USDC, order types `LMT`, `MKT`, `STOP_LIMIT`, `POST_ONLY`.
-- Both accounts were empty on 2026-12-07.
+- Both accounts were empty on 2026-12-07 before the owner's deposits.
 
 ## To measure or settle during the phase
 
-- Market order details (2.2): Bullish `MKT` parameters, the fee deduction on a Gate EU
-  market buy, and whether Gate EU's `slippage` field is used as a protection.
-- The execution freshness thresholds, from the latencies measured in Strasbourg (2.2;
+- Market order details: read in the documentation at 2.2 (D38); the currency each fee
+  is charged in is checked on the first real positions (2.3).
+- The execution freshness thresholds and the price-coherence band, from the latencies
+  measured in Strasbourg (2.3, with the position loop;
   lag p50 / p99 over the reference run: Bullish 183 / 349 ms, Gate EU 112 / 352 ms).
 - The fill rate, the realised spread and the order-to-fill latency (2.4).
 - The transfer prerequisites and values (before 2.6).

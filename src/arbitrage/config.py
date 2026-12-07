@@ -51,8 +51,9 @@ class ConfigError(Exception):
 
 class RunMode(StrEnum):
     ALERT_ONLY = "alert_only"
-    PAPER = "paper"  # phase 2, not available yet
-    LIVE = "live"  # phase 3, not available yet
+    # Real orders on the link of the ``execution`` section (phase 2; no paper mode, D27).
+    # Refused until the position loop exists (milestone 2.3, docs/PHASE2_ROADMAP.md).
+    LIVE = "live"
 
 
 class ExchangeId(StrEnum):
@@ -108,9 +109,12 @@ class AppSection(_Section):
 
     @field_validator("mode")
     @classmethod
-    def _phase1_mode_only(cls, value: RunMode) -> RunMode:
-        if value is not RunMode.ALERT_ONLY:
-            raise ValueError("only 'alert_only' is allowed in phase 1 (no order execution)")
+    def _live_not_available_yet(cls, value: RunMode) -> RunMode:
+        if value is RunMode.LIVE:
+            raise ValueError(
+                "'live' is not available yet: real orders arrive with milestone 2.3 "
+                "(docs/PHASE2_ROADMAP.md); use 'alert_only'"
+            )
         return value
 
 
@@ -229,6 +233,55 @@ class StorageSection(_Section):
     max_buffered_records: int = Field(default=10_000, ge=100)
 
 
+class LegAloneSection(_Section):
+    """Kill switch on legs left alone (one leg filled, the other not; D27, D37)."""
+
+    max_events: int = Field(default=2, ge=1)
+    window_h: Decimal = Field(default=Decimal(24), gt=0)
+
+
+class ExecutionSection(_Section):
+    """Phase 2: real execution on one link (docs/PHASE2_ROADMAP.md, D37). Amounts in USDC.
+
+    Read by the account check from milestone 2.2; orders are sent only in ``app.mode``
+    ``live`` (milestone 2.3).
+    """
+
+    symbol: str  # <asset>/USDC, monitored on both exchanges
+    exchanges: tuple[ExchangeId, ExchangeId]
+    # At most this much per exchange, USDC and asset value together, whatever the balance.
+    allocation_usdc: Decimal = Field(gt=0)
+    position_usdc: Decimal = Field(gt=0)
+    # Net spread at the position size, trading fees included.
+    min_net_profit_bps: Decimal = Field(ge=0)
+    # Realised loss per UTC day (revaluation of the asset excluded) that stops trading.
+    daily_loss_limit_usdc: Decimal = Field(gt=0)
+    # A direction blocked by the inventory this long raises a Telegram alert.
+    blocked_alert_after_h: Decimal = Field(gt=0)
+    leg_alone_kill_switch: LegAloneSection = LegAloneSection()
+
+    @field_validator("symbol")
+    @classmethod
+    def _usdc_symbol(cls, value: str) -> str:
+        asset, _, quote = value.partition("/")
+        if quote != REFERENCE_CURRENCY or not asset.isalnum() or asset != asset.upper():
+            raise ValueError(f"must be <ASSET>/{REFERENCE_CURRENCY}, e.g. SOL/USDC")
+        return value
+
+    @model_validator(mode="after")
+    def _consistent(self) -> Self:
+        if self.exchanges[0] == self.exchanges[1]:
+            raise ValueError("exchanges must be two different exchanges")
+        # Half of the allocation is held in USDC and half in the asset (D37).
+        if self.position_usdc * 2 > self.allocation_usdc:
+            raise ValueError("position_usdc must be at most half of allocation_usdc")
+        return self
+
+    @property
+    def asset(self) -> str:
+        return self.symbol.partition("/")[0]
+
+
 class AppConfig(_Section):
     """Validated content of ``config.yaml``."""
 
@@ -249,6 +302,8 @@ class AppConfig(_Section):
     detection: DetectionSection
     alerts: AlertsSection = AlertsSection()
     storage: StorageSection = StorageSection()
+    # Phase 2 execution (None: monitoring only).
+    execution: ExecutionSection | None = None
 
     @field_validator("assets")
     @classmethod
@@ -325,6 +380,31 @@ class AppConfig(_Section):
         return self
 
     @model_validator(mode="after")
+    def _execution_link_monitored(self) -> Self:
+        execution = self.execution
+        if execution is None:
+            return self
+        if execution.asset not in self.assets:
+            raise ValueError(f"execution.symbol: {execution.asset} is not in assets")
+        servers = set()
+        for exchange in execution.exchanges:
+            settings = self.exchanges.get(exchange)
+            if settings is None or not settings.enabled:
+                raise ValueError(f"execution.exchanges: {exchange.value} is not enabled")
+            if execution.asset in settings.skip_assets:
+                raise ValueError(
+                    f"execution.symbol: {execution.symbol} is skipped on {exchange.value}"
+                )
+            servers.add(settings.server)
+        # Both legs are sent by the server that monitors both exchanges (D36).
+        if len(servers) != 1:
+            raise ValueError("execution.exchanges must be monitored by the same server")
+        # Only detected opportunities are candidates for execution.
+        if execution.min_net_profit_bps < self.detection.min_net_profit_bps:
+            raise ValueError("execution.min_net_profit_bps must be >= detection.min_net_profit_bps")
+        return self
+
+    @model_validator(mode="after")
     def _freshness_consistent(self) -> Self:
         # A quiet book stays usable up to book_silence_timeout_s (docs/DECISIONS.md D11).
         if self.detection.max_book_age_ms > self.connectors.book_silence_timeout_s * 1000:
@@ -352,6 +432,13 @@ class AppConfig(_Section):
     def server_label(self) -> str | None:
         """Label of this process's server, put at the head of its Telegram messages."""
         return self.servers.get(self.server) if self.server is not None else None
+
+    @property
+    def execution_server(self) -> str | None:
+        """Server that monitors both exchanges of the execution link, and sends its orders."""
+        if self.execution is None:
+            return None
+        return self.exchanges[self.execution.exchanges[0]].server
 
     @property
     def symbols(self) -> list[str]:

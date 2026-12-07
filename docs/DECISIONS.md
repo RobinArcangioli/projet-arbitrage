@@ -1259,3 +1259,64 @@ for the link of D35; [PHASE2_ROADMAP.md](PHASE2_ROADMAP.md) is rewritten accordi
   01-12), 2.6 automated transfers after the review. Success: at least 50 complete
   positions, no leg left open, no unexplained balance gap.
 - **Dropped from D27:** the MEXC deadline and, until 2.6, the transfer guardrails.
+
+## D38 — Milestone 2.2: execution foundations, read-only (2026-12-07)
+
+*Implementation choices of milestone 2.2 ([PHASE2_ROADMAP.md](PHASE2_ROADMAP.md)), made
+once the owner had funded both accounts (about 100 USDC and 1.7652 SOL on each). Nothing
+sends an order yet.*
+
+- **Guardrails rewritten** (`tests/unit/test_execution_guardrails.py`, replacing the
+  phase 1 test):
+  - private API calls (`private_*`, `sign_in`) only under `src/arbitrage/execution/`;
+  - the key settings of ccxt (`apiKey`, `secret`) only in `execution/credentials.py`;
+  - no order call anywhere until 2.3, which relaxes this rule for the execution package
+    only;
+  - no withdrawal or transfer call anywhere until 2.6.
+- **Modes:** `alert_only` and `live`. `paper` is removed (D37 has no paper stage). `live`
+  is refused by the configuration until 2.3.
+- **`execution` section of `config/config.yaml`:** the link and the values of D37 and of
+  the roadmap's guardrails (200 USDC per exchange, 50 USDC positions, 15 bps net, 5 USDC
+  of daily loss, blocked-direction alert after 24 hours, kill switch after two legs left
+  alone in 24 hours). It is checked against the monitor: asset monitored, both exchanges
+  enabled on the same server without skipping the asset, threshold not below the
+  detection threshold, two positions within the allocation. The replay drops it (it
+  rebuilds the exchanges from the recording).
+- **Keys:** read from the environment only (`GATEEU_API_KEY`, `GATEEU_API_SECRET`,
+  `BULLISH_HMAC_PUBLIC_KEY`, `BULLISH_HMAC_SECRET`) and registered with the log redaction.
+  On the server they stay in `~/.arbitrage-secrets/exchange-keys.env` and reach only the
+  one-off container of the check (`--env-file`), not the engine, until 2.3. A missing key
+  is reported by its variable name, never by its value.
+- **Account check:** `make vps-account-check` (`python -m arbitrage.execution check`),
+  read-only. It reads both accounts (balances, the account's own taker fee, market
+  rules, mid price) and reports an error when: the taker fee differs from
+  `config/fees.yaml`; market orders are not accepted; the free USDC, or the free SOL
+  value, is below one position; the position's quantity is below a market minimum. Below
+  half of the allocation, or funds locked: warning. `--record` writes the balances to the
+  ledger. Run on 2026-12-07 from Strasbourg: no problem, position 50 USDC = 0.825 SOL
+  (common step 0.001 SOL), fees equal to `fees.yaml` (Gate EU 10 bps, Bullish 0.5 bps).
+- **Ledger** (migration `0003_execution_ledger.sql`, `storage/ledger.py`):
+  `exec_balances`, `exec_positions` (`open`, `complete`, `completed_late`, `undone`,
+  `failed`), `exec_orders` (role `leg`, `complete` or `undo`; a quantity or a quote amount,
+  never both; client order id unique per exchange) and `exec_fills` (one row per exchange
+  trade id, so a fill read twice is recorded once). The engine writes after sending: the
+  database never delays an order.
+- **Market orders, as documented** (read 2026-12-07):
+  - Gate EU, `POST /spot/orders`
+    (https://www.gate.com/en-eu/docs/developers/apiv4/en/): a market buy's `amount` is in
+    the quote currency (USDC), a market sell's in the base currency (SOL); "Only ioc and
+    fok are supported when type=market". The order returns `filled_total`,
+    `avg_deal_price`, `fee` and `fee_currency`; the documented example of a buy charges
+    the fee in the base currency, so the SOL received may be net of the fee. The pair's
+    `slippage` field (0.05 on `SOL_USDC`) is the "maximum slippage ratio for Spot Market
+    Order Placement" against the latest price: an exchange limit, not the engine's
+    protection.
+  - Bullish, `POST /trading-api/v2/orders`
+    (https://docs.exchange.bullish.com/rest/api/create-order-v-2): command
+    `V3CreateOrder`, `quantity` required for every type, `MARKET` included (the
+    documented example is a market buy of a quantity); `timeInForce` `GTC`, `FOK`, `IOC`
+    or `GTX`; `clientOrderId` a numeric string; `tradingAccountId`.
+  - The currency each fee is charged in is recorded per fill (`fee_currency`) and
+    checked on the first real positions.
+- **Set in 2.3, with the position loop that uses them:** the execution freshness limit
+  and the price-coherence band (roadmap guardrails), and the time in force of each leg.
