@@ -1093,3 +1093,102 @@ the minimum gain must be 0.5 on 500 USDC". Changes the values of D12, not its ru
 - **2-day run (D32):** engine started on 2026-12-05 at 14:16:39 UTC with these values,
   45 of 45 books valid after 10 s. Report at the end:
   `make vps-run-report VPS=ovh START=2026-12-05T14:16:39Z`.
+
+## D34 — TRX dropped after the 2-day run (2026-12-07)
+
+*Decision of the project owner after the 2-day run of D32 and D33: "exclude TRX entirely
+from all exchanges; this asset does not give enough opportunities". Changes the asset list
+of D22.*
+
+- **The run:** 2026-12-05 14:16:39 → 2026-12-07 12:24:18 UTC (46 h 07 min), no engine
+  restart.
+
+  | Exchange | Connected | Reconnects | Lag p50 / p99 | Books valid |
+  |---|---|---|---|---|
+  | OKX | 100 % | 0 | 131 / 223 ms | 99.99 % |
+  | Bybit EU | 99.97 % | 6 | 112 / 176 ms | 99.95 % |
+  | Bullish | 99.99 % | 3 | 183 / 349 ms | 99.88 % |
+  | Gate EU | 99.07 % | 592 | 112 / 352 ms | 97.7 to 98.9 % |
+
+  - Opportunities: 259 recorded (237 more too short to be recorded), 159 alerted, 100
+    held by the cooldown; net profit about 1 to 3.5 USDC at the 500 USDC reference size.
+    Gate EU is in 8 of the 10 links with the most opportunities; they gather in fast
+    markets (BTC +2.5 % on 2026-12-05 17:22-17:25, ETH +1.9 % on 2026-12-06 12:31), when
+    its thin USDC books are requoted late. One was checked against Gate EU's public trades:
+    the 44,418.56 BTC/USDC ask the engine saw for 30 s was bought at 17:24:50, when the
+    opportunity closed.
+  - Engine: 176 book updates a second, 364 µs per update on average, event loop delay
+    p99 107 ms; 42 % of a core and 237 MiB.
+- **TRX:** no opportunity on any of its 12 pairs; the best net spread was −8.55 bps
+  (Bullish → OKX), and no pair reached 0 bps. Gate EU's `TRX/USDC` book was updated 0.16
+  times a second: 580 of the 592 Gate EU reconnections were its 90 s silence
+  (`connectors.book_silence_timeout_s`, D11), each one restarting the whole Gate EU
+  session, 5 to 22 times an hour.
+- **Change:** `assets` without TRX, so no exchange monitors it, Singapore's included.
+  Strasbourg (`ovh`): OKX 12, Bullish 6, Gate EU 12, Bybit EU 11: 41 books and 104
+  ordered pairs.
+- **Storage:** 52 bytes per sample, measured on 2026-12-06 (518 MB for the whole day,
+  10,022,400 samples of the 116 pairs): the D32 estimate of 530 MB a day held. With 104
+  pairs: about 470 MB a day, at most about 1.4 GB with the 2-day retention.
+- **New run:** engine started on 2026-12-07 at 12:39:54 UTC without TRX, 41 of 41 books
+  valid after 7 s; no end date. Report:
+  `make vps-run-report VPS=ovh START=2026-12-07T12:39:54Z`.
+
+## D35 — Phase 2 link: SOL/USDC between Bullish and Gate EU (2026-12-07)
+
+*Decision of the project owner after the link analysis below: "we keep SOL between Bullish
+and Gate EU". Replaces the link of D27 (`TAO/USDT` between MEXC and KuCoin; phase 2 was
+suspended on 2026-12-04 after a KuCoin compliance hold on a test transfer). The rest of D27
+(goal, real orders, both directions, generic engine, withdrawal rights, guardrails) is
+unchanged; [PHASE2_ROADMAP.md](PHASE2_ROADMAP.md) still describes the old link and is
+rewritten when phase 2 resumes.*
+
+- **Data:** the 2-day Strasbourg run of D32 to D34 (2026-12-05 14:16:39 → 2026-12-07
+  12:39:51 UTC), its 259 recorded opportunities and its 1 Hz net spread samples, all at the
+  500 USDC reference size (D33). Two profit figures per opportunity: at its peak (an upper
+  bound) and "captured", at the first 1 Hz sample inside it (0 to 1 s after it opened,
+  closer to a real order). The 10 links with the most opportunities were compared, then
+  grouped by asset and exchange pair, since phase 2 trades both directions.
+
+  | Link | Opportunities | Peak ≥ 15 / ≥ 20 bps | Captured | Outside the 2 spikes | Hours with one |
+  |---|---|---|---|---|---|
+  | **SOL Bullish ↔ Gate EU** | 37 (19 + 18) | 30 / 21 | 24.80 USDC | 30, 18.86 USDC | 20 |
+  | BTC Bullish ↔ Gate EU | 46 (24 + 22) | 33 / 19 | 27.20 USDC | 27, 13.05 USDC | 17 |
+  | ETH Bullish ↔ Gate EU | 37 (23 + 14) | 26 / 14 | 22.20 USDC | 21, 12.54 USDC | 11 |
+  | XRP OKX → Bybit EU | 30 (one way) | 19 / 10 | 17.87 USDC | 27, 15.46 USDC | 3 |
+
+  The two spikes are the fast markets of 2026-12-05 17:22 (BTC +2.5 %) and 2026-12-06
+  12:31 (ETH +1.9 %). "Peak ≥ 20" is an upper bound (an opportunity may have stayed above
+  20 bps for less than 300 ms); at the 1 Hz samples, SOL Bullish ↔ Gate EU was seen above
+  15 bps in 21 episodes and above 20 bps in 11.
+- **Why SOL Bullish ↔ Gate EU:**
+  - the most regular: opportunities in 20 distinct hours and in every 6-hour slice of the
+    run; outside the two spikes, the highest captured profit;
+  - the largest share above 20 bps net (21 of 37), i.e. the most margin over the 10 bps
+    threshold;
+  - balanced directions (19 and 18): trades in both directions rebalance the inventory, so
+    fewer transfers are needed;
+  - fees: Bullish 0.5 bps taker (SOL/USDC is a standard market), Gate EU 0.10 %: about
+    22 bps gross for 10 bps net;
+  - depth: the median maximum profitable size was about 2,500 USDC, far above a 50 USDC
+    position (Bullish's book is read on 20 levels only, D31).
+- **Set aside:** BTC and ETH on the same exchanges (more total profit for BTC, but 19 of
+  its 46 opportunities and half its captured profit came in the two spikes; ETH 16 of 37);
+  XRP OKX → Bybit EU (the longest opportunities, 1.7 s median, but one way only, in two
+  bursts, Bybit EU's 0.25 % fees, and Bybit EU's API is for broker applications only,
+  D32).
+- **Expected size of the gains:** about 18 bps captured on average, i.e. about 0.09 USDC
+  per 50 USDC position, about 2.5 USDC over the 46 hours. As in D27, phase 2 measures
+  execution; profit is secondary.
+- **To check before real orders:**
+  - Gate EU's real fee for the account (`GET /wallet/fee`, API key needed): its public
+    pair list shows a deprecated `fee` of 0.2 %. At 0.2 %, only the opportunities at
+    20 bps or more under the 0.1 % assumption stay above 10 bps (21 of 37 for SOL);
+  - API trading and withdrawal rights for the owner's accounts on Bullish and Gate EU,
+    the IP each key is restricted to, and the server that sends the orders;
+  - SOL/USDC order rules on both exchanges (minimum size, quantity step, order types);
+  - SOL and USDC withdrawal networks, fees and delays between the two exchanges, with one
+    test transfer each way, watching for compliance holds like KuCoin's;
+  - the opportunities are short (0.8 s median): both legs must be sent at the same time,
+    as D27 plans.
+- **Monitoring is unchanged:** Strasbourg keeps all 12 assets (D34).

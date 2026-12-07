@@ -51,9 +51,11 @@ def test_shipped_config_is_valid() -> None:
     }
     assert config.detection.max_exchange_lag_ms == 1000
     assert config.assets == [
-        *("BTC", "ETH", "SOL", "XRP", "BNB", "TRX", "LINK"),
+        *("BTC", "ETH", "SOL", "XRP", "BNB", "LINK"),
         *("TAO", "SUI", "NEAR", "ADA", "AVAX", "ARB"),
     ]
+    # TRX is monitored nowhere (docs/DECISIONS.md D34).
+    assert "TRX" not in config.assets
     assert config.symbols == [f"{asset}/USDC" for asset in config.assets]
     # 0.5 USDC on 500 USDC: the same 10 bps as min_net_profit_bps (docs/DECISIONS.md D33).
     assert config.detection.reference_trade_size_usdc == Decimal(500)

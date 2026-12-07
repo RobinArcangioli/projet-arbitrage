@@ -1,14 +1,14 @@
 # Cross-exchange crypto arbitrage monitor — phase 1
 
-Watches the live public order books of 13 assets against USDC (BTC, ETH, SOL, XRP, BNB,
-TRX, LINK, TAO, SUI, NEAR, ADA, AVAX, ARB) and detects inter-exchange arbitrage
+Watches the live public order books of 12 assets against USDC (BTC, ETH, SOL, XRP, BNB,
+LINK, TAO, SUI, NEAR, ADA, AVAX, ARB; TRX dropped, D34) and detects inter-exchange arbitrage
 opportunities net of all fees, using the real depth of the books. Each exchange is tagged
 with the server that monitors it ([Servers](#servers)):
 
 - **Strasbourg** (`ovh`): exchanges authorised under MiCA: OKX, Bullish, Gate EU and
   Bybit EU (D30 to D32). A market an exchange does not list in USDC is not monitored
   there (`TAO/USDC` on Bybit EU), nor a market skipped in the configuration (Bullish: LINK
-  and NEAR, empty books, and ADA, inactive): 45 books and 116 ordered pairs.
+  and NEAR, empty books, and ADA, inactive): 41 books and 104 ordered pairs.
 - **Singapore** (`sg`): Binance, MEXC (not authorised under MiCA in Europe, D30) and
   Bybit.
 - **Suspended**: Phemex and KuCoin. **Excluded**
@@ -29,7 +29,9 @@ markets are compared (D28).
 > measured latencies and assumptions: [docs/PHASE1_REPORT.md](docs/PHASE1_REPORT.md).
 > Design decisions: [docs/DECISIONS.md](docs/DECISIONS.md).
 > Phase 2 (December 2026, real orders and automated transfers on one link): roadmap in
-> [docs/PHASE2_ROADMAP.md](docs/PHASE2_ROADMAP.md).
+> [docs/PHASE2_ROADMAP.md](docs/PHASE2_ROADMAP.md), suspended on 2026-12-04; link chosen on
+> 2026-12-07: `SOL/USDC` between Bullish and Gate EU (D35). State and resumption steps:
+> [docs/SESSION_REPORT_2026-12-07.md](docs/SESSION_REPORT_2026-12-07.md).
 
 Contents:
 - [Requirements](#requirements)
@@ -47,8 +49,8 @@ Contents:
 - Docker Engine (or Docker Desktop) with the Compose plugin, v2.24 or later
   (`docker compose version`).
 - 2 GB of RAM (the four containers use about 900 MB) and 8 GB of free disk. The net
-  spread history grows by about 530 MB a day on Strasbourg (116 pairs); with the shipped
-  retention of 2 days it takes at most about 1.6 GB. Choose
+  spread history grows by about 470 MB a day on Strasbourg (104 pairs); with the shipped
+  retention of 2 days it takes at most about 1.4 GB. Choose
   `spread_samples_retention_days` for the disk available (see [Storage](#storage)).
 - 1 CPU core for the engine, which runs on one core. On the Strasbourg server (2 vCPUs),
   seven exchanges used 90 to 95 % of it on 2026-12-04, Kraken and Coinbase half of that
@@ -143,7 +145,7 @@ Within a minute of the start:
 1. **Telegram** shows the start message:
    ```
    [Strasbourg] ▶️ SYSTEM | Arbitrage monitor started (alert only: no order is ever sent)
-   Revision 4f34ebd | OKX, Bullish, Gate EU, Bybit EU | BTC, ETH, SOL, XRP, BNB, TRX, LINK, TAO, SUI, NEAR, ADA, AVAX, ARB vs USDC
+   Revision 4f34ebd | OKX, Bullish, Gate EU, Bybit EU | BTC, ETH, SOL, XRP, BNB, LINK, TAO, SUI, NEAR, ADA, AVAX, ARB vs USDC
    Alerts: net ≥ 0.10% and ≥ 0.50 USDC on 500 USDC, lasting ≥ 300 ms | cooldown 60 s
    ```
    The label in brackets is the server's (`ARB_SERVER`); a local `make up` monitors every
@@ -443,7 +445,7 @@ The report contains:
 ### Recording, replay and backtest
 
 A recording holds the raw WebSocket frames, REST snapshots and markets of a period:
-about 250 MB an hour for 6 exchanges × 3 symbols, several times more with the 13 assets
+about 250 MB an hour for 6 exchanges × 3 symbols, several times more with the 12 assets
 (record a subset with `--assets`). For KuCoin it also holds the answer of the REST
 request that gives the connection its token (recording format 2, D23). Older
 recordings (format 1) do not, and their replays leave KuCoin out. A replay feeds the
@@ -543,7 +545,7 @@ the container; after a change, run `docker compose restart engine` (`make vps-re
 | `exchanges.<id>.enabled` | see the file | `okx`, `bullish`, `gateeu`, `bybiteu`, `binance`, `mexc`, `bybit`; `phemex` and `kucoin` are suspended (`false`); `bitfinex`, `bitstamp`, `kraken`, `coinbase` and `whitebit` are excluded and refused when enabled ([docs/EXCLUDED_EXCHANGES.md](docs/EXCLUDED_EXCHANGES.md)) |
 | `exchanges.<id>.server` | `okx`, `bullish`, `gateeu`, `bybiteu`: `ovh`; `binance`, `mexc`, `bybit`: `sg` | the server that monitors the exchange (`ARB_SERVER`); required for an enabled exchange |
 | `exchanges.<id>.skip_assets` | `bullish`: `[LINK, NEAR, ADA]`; empty elsewhere | assets listed by the exchange but not monitored there (empty book, inactive market): handled like a market the exchange does not list (D31) |
-| `assets` | 13 assets, `[BTC, ETH, SOL, XRP, ...]` | markets `<asset>/USDC` on every enabled exchange that lists them |
+| `assets` | 12 assets, `[BTC, ETH, SOL, XRP, ...]` | markets `<asset>/USDC` on every enabled exchange that lists them; TRX is not monitored (D34) |
 | `reference_currency` | `USDC` | single reference currency, the only accepted value (D28) |
 | `connectors.initial_sync_timeout_s` | `30` | maximum wait for the markets and first snapshot of a (re)sync |
 | `connectors.silence_timeout_s` | `20` | no message at all from an exchange for this long: reconnect |
@@ -574,7 +576,7 @@ the container; after a change, run `docker compose restart engine` (`make vps-re
 | `storage.postgres.host`, `port`, `database`, `user` | `postgres`, `5432`, `arbitrage`, `arbitrage` | database (password: `POSTGRES_PASSWORD`) |
 | `storage.postgres.connect_timeout_s` | `10` | connection timeout |
 | `storage.spread_sample_hz` | `1` | net spread samples per pair and second |
-| `storage.spread_samples_retention_days` | `2` | days of samples kept before the current one (about 1.7 GB a day with 380 pairs, 360 MB with the 78 pairs of Strasbourg; see [Storage](#storage)) |
+| `storage.spread_samples_retention_days` | `2` | days of samples kept before the current one (about 470 MB a day with the 104 pairs of Strasbourg, 1.7 GB with 380; see [Storage](#storage)) |
 | `storage.max_buffered_spread_samples`, `max_buffered_records` | `100000`, `10000` | rows kept in memory while the database is unreachable |
 
 ### `config/fees.yaml`
@@ -624,8 +626,9 @@ MiCA until WhiteBIT EU opens).
 
 ### Storage
 
-`spread_samples` takes about 53 bytes per sample on disk. One sample per ordered pair and
-per second gives:
+`spread_samples` takes about 52 bytes per sample on disk (measured on 2026-12-06: 518 MB
+for a whole day of the 116 pairs of D32, 10,022,400 samples). One sample per ordered pair
+and per second gives:
 
 | Assets | Pairs | Per day | Retention 2 days (shipped) | 30 days |
 |---|---|---|---|---|
@@ -633,7 +636,8 @@ per second gives:
 | 13, seven exchanges (Strasbourg, 2026-12-04) | 380 | about 1.7 GB | at most about 5.1 GB | about 52 GB |
 | 13, OKX and Bitstamp (Strasbourg, D30) | 8 | about 37 MB | at most about 110 MB | about 1.1 GB |
 | 13, OKX, Bitstamp, Bullish and Gate EU (Strasbourg, D31) | 78 | about 360 MB | at most about 1.1 GB | about 11 GB |
-| 13, OKX, Bullish, Gate EU and Bybit EU (Strasbourg, shipped) | 116 | about 530 MB | at most about 1.6 GB | about 16 GB |
+| 13, OKX, Bullish, Gate EU and Bybit EU (Strasbourg, D32) | 116 | 518 MB (measured) | at most about 1.6 GB | about 16 GB |
+| 12 (no TRX), OKX, Bullish, Gate EU and Bybit EU (Strasbourg, shipped) | 104 | about 470 MB | at most about 1.4 GB | about 14 GB |
 
 A whole day is dropped, hourly, once it is older than the retention: with 2 days, the
 current day and the 2 days before it are kept. The shipped value fits the test server
@@ -701,11 +705,11 @@ trading constraints of each market
 (price and amount precision, minimum amount, minimum cost) are logged
 (`market_discovered`) and shown in `/health`.
 
-Markets of the 13 assets in USDC (2026-12-04): OKX, Binance and MEXC list all 13;
-Bybit 12 (no `TAO/USDC`); and, excluded, Bitstamp 4 (BTC, ETH, SOL, XRP), WhiteBIT 13,
-Coinbase 12 (no `TRX/USDC`), Kraken 8 (no TRX, TAO, SUI, NEAR, ARB). On 2026-12-05: Gate
-EU 13; Bybit EU 12 (no `TAO/USDC`); Bullish 10 (no BNB, TAO, ARB), of which 7 are
-monitored (BTC, ETH, SOL, XRP, TRX, SUI, AVAX). A market that an exchange does not list is not monitored there, and no
+Markets of the 12 assets in USDC (2026-12-04): OKX, Binance and MEXC list all 12;
+Bybit 11 (no `TAO/USDC`); and, excluded, WhiteBIT and Coinbase 12, Bitstamp 4 (BTC, ETH,
+SOL, XRP), Kraken 8 (no TAO, SUI, NEAR, ARB). On 2026-12-05: Gate EU 12; Bybit EU 11 (no
+`TAO/USDC`); Bullish 9 (no BNB, TAO, ARB), of which 6 are monitored (BTC, ETH, SOL, XRP,
+SUI, AVAX). A market that an exchange does not list is not monitored there, and no
 arbitrage of that asset involves that exchange. It is not a failure: `symbol_not_listed`
 warning at each connection, no system alert, no spread samples for its pairs,
 `not_listed` in `/health` (D21). A market that is listed but inactive is a failure:
@@ -731,7 +735,7 @@ listed (D31). Bullish skips LINK and NEAR (books without any order for days on
 | Port already in use | change `ENGINE_HTTP_PORT`, `POSTGRES_HOST_PORT`, `GRAFANA_HOST_PORT` or `PROMETHEUS_HOST_PORT` in `.env` |
 | The engine cannot log in to PostgreSQL after a change of `POSTGRES_PASSWORD` | the password is set when the volume is created: `ALTER USER arbitrage PASSWORD '...'` in `make db-shell`, or keep the old one |
 | Grafana login refused | `GRAFANA_ADMIN_PASSWORD` applies on the first start only: `make vps-grafana-password` |
-| Disk filling up | the samples take about 530 MB a day with 116 pairs (1.7 GB with 380): lower `spread_samples_retention_days` ([Storage](#storage)); `make db-summary` shows the sizes |
+| Disk filling up | the samples take about 470 MB a day with 104 pairs (1.7 GB with 380): lower `spread_samples_retention_days` ([Storage](#storage)); `make db-summary` shows the sizes |
 | `symbol_not_listed` in the logs | expected for the markets an exchange does not list in USDC (e.g. `TAO/USDC` on Bybit EU) or skips (`exchanges.<id>.skip_assets`): they are not monitored there |
 | One exchange's session restarts every 90 s (`no <symbol> order book update within 90 s`) | a listed market with no order at all sends nothing: add its asset to `exchanges.<id>.skip_assets` (D31) |
 | No opportunity for hours | normal on liquid pairs: the net threshold needs a gross difference of 22 bps at least at Strasbourg (Bullish against OKX or Gate EU; 47 bps with Bybit EU against OKX or Gate EU) and at Singapore. The best net spreads per pair (`make vps-run-report`, Grafana) show how close the market came |

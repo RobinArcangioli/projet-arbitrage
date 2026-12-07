@@ -47,7 +47,8 @@ exchanges:
 # Monitored markets are <asset>/<reference_currency> on every enabled exchange that lists
 # them; a market an exchange does not list is not monitored there, and no arbitrage of that
 # asset involves that exchange (e.g. TAO/USDC on Bybit EU, docs/DECISIONS.md D21 and D28).
-assets: [BTC, ETH, SOL, XRP, BNB, TRX, LINK, TAO, SUI, NEAR, ADA, AVAX, ARB]
+# TRX is not monitored on any exchange: too few opportunities (D34).
+assets: [BTC, ETH, SOL, XRP, BNB, LINK, TAO, SUI, NEAR, ADA, AVAX, ARB]
 reference_currency: USDC     # single reference currency: every amount is in USDC
 
 connectors:
@@ -103,10 +104,11 @@ storage:
     user: arbitrage
     connect_timeout_s: 10
   spread_sample_hz: 1                # net spread of every pair, even below the threshold
-  # Measured: about 53 bytes per sample. Only the pairs whose two markets are listed are
-  # sampled (D21): on Strasbourg, OKX, Bullish, Gate EU and Bybit EU give 116 pairs (D32),
-  # about 530 MB of disk per day at 1 Hz (380 pairs gave about 1.7 GB). A day is dropped
-  # once it is older than the retention, so the current day and the 2 days before are kept.
+  # Measured: about 52 bytes per sample (518 MB for the whole of 2026-12-06 with 116
+  # pairs). Only the pairs whose two markets are listed are sampled (D21): on Strasbourg,
+  # OKX, Bullish, Gate EU and Bybit EU give 104 pairs (D34), about 470 MB of disk per day
+  # at 1 Hz (380 pairs gave about 1.7 GB). A day is dropped once it is older than the
+  # retention, so the current day and the 2 days before are kept.
   # Chosen for the test server's disk (D24); check the free disk space before raising it
   # (README, "Storage").
   spread_samples_retention_days: 2

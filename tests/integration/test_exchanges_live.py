@@ -34,11 +34,9 @@ NOT_LISTED = {
     ExchangeId.BYBIT: {"TAO/USDC"},
     ExchangeId.BYBITEU: {"TAO/USDC"},
     ExchangeId.BITSTAMP: {
-        f"{asset}/USDC"
-        for asset in ("BNB", "TRX", "LINK", "TAO", "SUI", "NEAR", "ADA", "AVAX", "ARB")
+        f"{asset}/USDC" for asset in ("BNB", "LINK", "TAO", "SUI", "NEAR", "ADA", "AVAX", "ARB")
     },
-    ExchangeId.KRAKEN: {f"{asset}/USDC" for asset in ("TRX", "TAO", "SUI", "NEAR", "ARB")},
-    ExchangeId.COINBASE: {"TRX/USDC"},
+    ExchangeId.KRAKEN: {f"{asset}/USDC" for asset in ("TAO", "SUI", "NEAR", "ARB")},
 }
 # Native ids the unified symbols must resolve to (symbol normalisation).
 BTC_MARKET_IDS = {
