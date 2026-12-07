@@ -1192,3 +1192,70 @@ rewritten when phase 2 resumes.*
   - the opportunities are short (0.8 s median): both legs must be sent at the same time,
     as D27 plans.
 - **Monitoring is unchanged:** Strasbourg keeps all 12 assets (D34).
+
+## D36 — Phase 2 resumes from Strasbourg; MEXC and KuCoin left (2026-12-07)
+
+*Decision of the project owner: "the capital has been withdrawn and the keys revoked. These
+exchanges must no longer be considered as candidates for Strasbourg. The execution server
+stays Strasbourg." Completes D35.*
+
+- **MEXC and KuCoin left.** The owner withdrew the D27 capital from both exchanges and
+  revoked the D27 keys. Neither is a candidate for Strasbourg, for monitoring or for phase 2.
+  KuCoin stays `enabled: false` (its connector is kept and tested); MEXC keeps its Singapore
+  tag (D30), whose stack is stopped since 2026-12-05.
+- **Execution server: Strasbourg** (`ovh`, IPv4 51.91.122.153), the server that monitors
+  both exchanges of the link. The keys are IP-restricted to it. Docker's default bridge has
+  no IPv6 there, so requests from containers leave over IPv4 even to hosts with an IPv6
+  address (Bullish's `api.exchange.bullish.com`); Gate EU's IP whitelist accepts IPv4
+  only.
+- **Keys.** The owner created the Bullish and Gate EU keys. They are typed into a hidden
+  prompt on the server (`~/.arbitrage-secrets/enter-keys.sh`) and stored outside the
+  repository in `~/.arbitrage-secrets/exchange-keys.env` (mode 600), never in the chat or
+  the repository.
+- **Key types** (official documentation, checked 2026-12-07):
+  - *Gate EU:* an APIv4 key is an access key and a secret key; requests carry `KEY`,
+    `Timestamp` (seconds, within 60 s of the server) and `SIGN` (HMAC-SHA512); the IP
+    whitelist takes at most 20 IPv4 addresses, no ranges
+    (https://www.gate.com/en-eu/docs/developers/apiv4/en/, "Authentication").
+  - *Bullish:* an HMAC key "can only be used for Trading"; withdrawals
+    (`POST /trading-api/v1/wallets/withdrawal`) are signed with an ECDSA key (P-256,
+    SHA-256, DER signature), whose metadata string gives the `userId` needed to log in;
+    withdrawal addresses must be whitelisted on the website first
+    (https://docs.exchange.bullish.com/rest/authentication,
+    https://docs.exchange.bullish.com/rest/api/create-custody-withdrawal). ccxt 4.5.93
+    logs in to Bullish with an HMAC key only: automated withdrawals need the project's own
+    ECDSA signing (milestone 2.2).
+
+## D37 — Phase 2 trades first: 15 bps net, market orders, transfers later (2026-12-07)
+
+*Decision of the project owner on the proposals made after reading the accounts with the
+new keys: "the threshold is to be 15 bps net"; "execution in market mode on both sides
+... we just compute an equivalent" for Gate EU; the other proposals accepted. Changes D27
+for the link of D35; [PHASE2_ROADMAP.md](PHASE2_ROADMAP.md) is rewritten accordingly.*
+
+- **Trades first, transfers later.** The link has opportunities in both directions (19
+  and 18 over the 2-day run), so the trades rebalance the inventory. The engine sends no
+  withdrawal before milestone 2.6, which follows a review of the trading results. A
+  blocked direction waits for the other; a Telegram alert is sent after 24 hours blocked,
+  and any manual rebalancing is the owner's.
+- **Capital: 200 USDC per exchange** (100 USDC and about 100 USDC of SOL on each).
+  Replaying the 30 opportunities at 15 bps or more, one 50 USDC position each and no
+  transfer: 27 executable (100 USDC per exchange: 22; 300: 28; 400: 29).
+- **Position: 50 USDC**, same SOL quantity on both legs, step 0.001 SOL.
+- **Execution threshold: 15 bps net** at the position size, trading fees included (about
+  25.5 bps gross). The monitor's alerts stay at 10 bps (D33).
+- **Market orders on both legs.** Gate EU's market buy is given in USDC ("side: buy refers
+  to quote currency", POST /spot/orders, https://www.gate.com/en-eu/docs/developers/apiv4/en/):
+  its amount is the USDC equivalent of the position's quantity on the Gate EU asks seen at
+  the decision; the SOL gap that remains is recorded and reconciled.
+- **Account facts read with the keys on 2026-12-07** (Strasbourg): Gate EU personal fee
+  0.10 % taker and maker (`GET /wallet/fee`; the 0.2 % of the public pair list is a
+  deprecated field); Bullish `SOLUSDC` fee group 5, taker 0.005 %, maker 0; both accounts
+  empty. The Bullish key is an HMAC key (trading only): the transfers of 2.6 need an ECDSA
+  key (D36).
+- **Milestones:** 2.0 framing (12-07 → 12-08), 2.1 accounts (owner's deposits, by 12-12),
+  2.2 foundations (12-08 → 12-12), 2.3 real positions (12-12 → 12-15, real orders switched
+  on by the owner around 12-15), 2.4 test run (12-15 → 2027-01-11), 2.5 review (around
+  01-12), 2.6 automated transfers after the review. Success: at least 50 complete
+  positions, no leg left open, no unexplained balance gap.
+- **Dropped from D27:** the MEXC deadline and, until 2.6, the transfer guardrails.

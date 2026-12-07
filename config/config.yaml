@@ -34,6 +34,7 @@ exchanges:
   bybit:    { enabled: true, server: sg }
   # Suspended by the project owner on 2026-12-04 (docs/DECISIONS.md D29).
   phemex:   { enabled: false, server: ovh }
+  # Left by the project owner on 2026-12-07 (D36): not a candidate for Strasbourg.
   kucoin:   { enabled: false, server: ovh }
   # Excluded, cannot be enabled (docs/EXCLUDED_EXCHANGES.md): Bitfinex has no exchange
   # timestamp; Bitstamp, Kraken and Coinbase charge too much; WhiteBIT's stream is

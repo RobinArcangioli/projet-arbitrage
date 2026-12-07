@@ -11,7 +11,7 @@ with the server that monitors it ([Servers](#servers)):
   and NEAR, empty books, and ADA, inactive): 41 books and 104 ordered pairs.
 - **Singapore** (`sg`): Binance, MEXC (not authorised under MiCA in Europe, D30) and
   Bybit.
-- **Suspended**: Phemex and KuCoin. **Excluded**
+- **Suspended**: Phemex; KuCoin, left by the owner on 2026-12-07 (D36). **Excluded**
   ([docs/EXCLUDED_EXCHANGES.md](docs/EXCLUDED_EXCHANGES.md)): Bitfinex (no timestamp),
   Kraken and Coinbase (fees far too high), WhiteBIT (unstable stream).
 
@@ -28,9 +28,10 @@ markets are compared (D28).
 > Status: **phase 1 complete (milestone 6)**. Results of the end-to-end run, API limits,
 > measured latencies and assumptions: [docs/PHASE1_REPORT.md](docs/PHASE1_REPORT.md).
 > Design decisions: [docs/DECISIONS.md](docs/DECISIONS.md).
-> Phase 2 (December 2026, real orders and automated transfers on one link): roadmap in
-> [docs/PHASE2_ROADMAP.md](docs/PHASE2_ROADMAP.md), suspended on 2026-12-04; link chosen on
-> 2026-12-07: `SOL/USDC` between Bullish and Gate EU (D35). State and resumption steps:
+> Phase 2 (December 2026 to January 2027, real orders on one link, trades first, automated
+> transfers later): roadmap in [docs/PHASE2_ROADMAP.md](docs/PHASE2_ROADMAP.md); link
+> `SOL/USDC` between Bullish and Gate EU (D35), executed from Strasbourg (D36), 15 bps net,
+> market orders (D37). State on 2026-12-07:
 > [docs/SESSION_REPORT_2026-12-07.md](docs/SESSION_REPORT_2026-12-07.md).
 
 Contents:

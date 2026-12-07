@@ -3,7 +3,7 @@
 > **Phase 1 : réception de données live par WebSocket, détection des opportunités d'arbitrage frais inclus, alertes Telegram et historisation.**
 > Aucun ordre n'est passé dans cette phase. Tout tourne **en local** sous Docker.
 >
-> La phase 1 est terminée. La phase 2 (décembre 2026) est décrite au §10 et dans `docs/PHASE2_ROADMAP.md`.
+> La phase 1 est terminée. La phase 2 (décembre 2026 – janvier 2027) est décrite au §10 et dans `docs/PHASE2_ROADMAP.md`.
 
 ---
 
@@ -39,7 +39,7 @@ Le système tourne **en local** (machine de développement) dans un **environnem
 | Phase | Contenu | Statut |
 |---|---|---|
 | 1 | Données live WebSocket, reconstruction des carnets d'ordres, calcul des écarts nets de frais, alertes Telegram, historisation — en local | Terminée (novembre 2026) |
-| **2** | Exécution réelle automatisée à petite échelle sur un lien (`TAO/USDT` MEXC–KuCoin, dans les deux sens) : connexion des comptes (clés API), soldes, ordres réels, **transferts automatisés entre plateformes**, gestion des risques, sur le serveur distant — feuille de route : `docs/PHASE2_ROADMAP.md` | **Décembre 2026** |
+| **2** | Exécution réelle automatisée à petite échelle sur un lien (`SOL/USDC` Bullish–Gate EU, dans les deux sens) : connexion des comptes (clés API), soldes, ordres réels et gestion des risques d'abord, puis **transferts automatisés entre plateformes** après un bilan, depuis le serveur de Strasbourg — feuille de route : `docs/PHASE2_ROADMAP.md` | **Décembre 2026 – janvier 2027** |
 | 3 | Montée en taille, plusieurs liens, exploitation en production | Plus tard |
 
 ---
@@ -378,18 +378,18 @@ Toute la configuration est validée au démarrage (pydantic) ; une erreur de con
 
 ---
 
-## 10. Phase 2 (décembre 2026)
+## 10. Phase 2 (décembre 2026 – janvier 2027)
 
-*Section révisée le 2026-12-02 : la phase 2 passe directement aux ordres réels et inclut les transferts automatisés. Détail complet : `docs/PHASE2_ROADMAP.md` ; décision : `docs/DECISIONS.md` D27.*
+*Section révisée le 2026-12-02 : la phase 2 passe directement aux ordres réels et inclut les transferts automatisés (D27). Révisée le 2026-12-07 : lien `SOL/USDC` entre Bullish et Gate EU (D35), exécution depuis Strasbourg (D36), trading seul d'abord, transferts automatisés dans un second temps (D37). Détail complet : `docs/PHASE2_ROADMAP.md`.*
 
 Composants à implémenter en phase 2 :
 - `BalanceProvider` : soldes par plateforme et par devise ;
 - `ExecutionGateway` : envoi des deux jambes ;
-- `TransferGateway` : retraits vers l'autre plateforme et suivi jusqu'au crédit du dépôt ;
+- `TransferGateway` (second temps, jalon 2.6) : retraits vers l'autre plateforme et suivi jusqu'au crédit du dépôt ;
 - `RiskManager` : allocation maximale par plateforme, perte maximale journalière, budget de frais de transfert, **kill switch** ;
 - modes `alert_only` → `live`, sans mode `paper` ; seul le propriétaire du projet active les ordres réels et les transferts.
 
-Principes de sécurité : clés API dédiées avec **droit de trading et droit de retrait** ; liste blanche d'IP limitée à l'IP du serveur ; retraits limités, par la liste blanche d'adresses de chaque plateforme, aux adresses de dépôt de l'autre plateforme ; montants plafonnés par le moteur ; secrets via Docker secrets.
+Principes de sécurité : clés API dédiées avec **droit de trading**, puis **droit de retrait** pour les transferts ; liste blanche d'IP limitée à l'IP du serveur ; retraits limités, par la liste blanche d'adresses de chaque plateforme, aux adresses de dépôt de l'autre plateforme ; montants plafonnés par le moteur ; secrets via Docker secrets.
 
 ---
 
